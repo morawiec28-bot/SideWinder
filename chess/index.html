@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Chess - Pass & Play</title>
+    <style>
+        body { margin: 0; padding: 0; background: #2b2d42; color: #edf2f4; font-family: system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; touch-action: manipulation; }
+        #status { margin-bottom: 10px; font-size: 1.2rem; font-weight: bold; }
+        #board { display: grid; grid-template-columns: repeat(8, min(12vw, 60px)); grid-template-rows: repeat(8, min(12vw, 60px)); border: 4px solid #8d99ae; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        .square { display: flex; align-items: center; justify-content: center; font-size: min(10vw, 45px); cursor: pointer; user-select: none; transition: background 0.1s; }
+        .light { background: #edf2f4; color: #2b2d42; }
+        .dark { background: #8d99ae; color: #2b2d42; }
+        .selected { background: #ef233c !important; color: white !important; }
+        .last-move { background: #fb8500 !important; }
+        button { margin-top: 20px; padding: 10px 20px; font-size: 1rem; background: #ef233c; color: white; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; }
+        button:hover { background: #d90429; }
+    </style>
+</head>
+<body>
+    <div id="status">White's Turn</div>
+    <div id="board"></div>
+    <button onclick="initGame()">Reset Game</button>
+
+    <script>
+        const boardElement = document.getElementById('board');
+        const statusElement = document.getElementById('status');
+        let board = [];
+        let selectedSquare = null;
+        let turn = 'white';
+
+        const pieces = {
+            'r': '♜', 'n': '♞', 'b': '♝', 'q': '♛', 'k': '♚', 'p': '♟',
+            'R': '♖', 'N': '♘', 'B': '♗', 'Q': '♕', 'K': '♔', 'P': '♙'
+        };
+
+        function initGame() {
+            board = [
+                ['r','n','b','q','k','b','n','r'],
+                ['p','p','p','p','p','p','p','p'],
+                ['','','','','','','',''],
+                ['','','','','','','',''],
+                ['','','','','','','',''],
+                ['','','','','','','',''],
+                ['P','P','P','P','P','P','P','P'],
+                ['R','N','B','Q','K','B','N','R']
+            ];
+            turn = 'white';
+            selectedSquare = null;
+            render();
+            updateStatus();
+        }
+
+        function render() {
+            boardElement.innerHTML = '';
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const square = document.createElement('div');
+                    square.className = `square ${(r + c) % 2 === 0 ? 'light' : 'dark'}`;
+                    if (selectedSquare && selectedSquare.r === r && selectedSquare.c === c) square.classList.add('selected');
+                    square.textContent = pieces[board[r][c]] || '';
+                    square.onclick = () => handleClick(r, c);
+                    boardElement.appendChild(square);
+                }
+            }
+        }
+
+        function handleClick(r, c) {
+            const piece = board[r][c];
+            const isWhitePiece = piece && piece === piece.toUpperCase();
+            const isBlackPiece = piece && piece === piece.toLowerCase();
+
+            if (selectedSquare) {
+                if (selectedSquare.r === r && selectedSquare.c === c) {
+                    selectedSquare = null;
+                } else {
+                    // Simple move (no validation for pass & play simplicity as requested)
+                    board[r][c] = board[selectedSquare.r][selectedSquare.c];
+                    board[selectedSquare.r][selectedSquare.c] = '';
+                    turn = turn === 'white' ? 'black' : 'white';
+                    selectedSquare = null;
+                }
+            } else {
+                if ((turn === 'white' && isWhitePiece) || (turn === 'black' && isBlackPiece)) {
+                    selectedSquare = {r, c};
+                }
+            }
+            render();
+            updateStatus();
+        }
+
+        function updateStatus() {
+            statusElement.textContent = `${turn.charAt(0).toUpperCase() + turn.slice(1)}'s Turn`;
+        }
+
+        initGame();
+    </script>
+</body>
+</html>

@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Flappy Bird Mobile</title>
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background-color: #333; display: flex; justify-content: center; align-items: center; height: 100vh; touch-action: none; font-family: 'Courier New', Courier, monospace; }
+        canvas { display: block; background-color: #70c5ce; box-shadow: 0 0 10px rgba(0,0,0,0.5); max-width: 100%; max-height: 100%; }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+
+        function resize() {
+            canvas.width = window.innerWidth < 480 ? window.innerWidth : 400;
+            canvas.height = window.innerHeight < 800 ? window.innerHeight : 600;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        let frames = 0, score = 0, best = 0;
+        const state = { current: 0, getReady: 0, game: 1, over: 2 };
+
+        const fg = {
+            h: 50,
+            draw() {
+                ctx.fillStyle = "#ded895";
+                ctx.fillRect(0, canvas.height - this.h, canvas.width, this.h);
+                ctx.fillStyle = "#73bf2e";
+                ctx.fillRect(0, canvas.height - this.h, canvas.width, 5);
+            }
+        };
+
+        const bird = {
+            x: 50, y: 150, w: 34, h: 24,
+            gravity: 0.25, jump: 5.5, speed: 0,
+            draw() {
+                const sprite = [
+                    "      BBBBBB     ",
+                    "    BBYYYYYYBB   ",
+                    "   BYYYYYWWWWWB  ",
+                    "  BYYYYYWWBWBWWB ",
+                    "  BYYYYYWWBWBWWB ",
+                    "  BYYYYYWWWWWWB  ",
+                    " BWBYYYYYYYYYYYB ",
+                    " BWBYYYYYBBOOOOOB",
+                    "  BBYYYYYBOOOOOOB",
+                    "   BYYYYYBBOOOOOB",
+                    "    BBBBBBRRRRRB ",
+                    "         BBBBBB  "
+                ];
+                const c = { 'B': '#000', 'Y': '#F4CE42', 'W': '#FFF', 'O': '#E86A17', 'R': '#CE3425' };
+                const p = this.w / 17;
+                
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                if (state.current === state.game) {
+                    ctx.rotate(Math.min(Math.PI/4, Math.max(-Math.PI/4, (this.speed * 0.1))));
+                }
+                ctx.translate(-this.w/2, -this.h/2);
+
+                for (let r = 0; r < sprite.length; r++) {
+                    for (let c_idx = 0; c_idx < sprite[r].length; c_idx++) {
+                        let char = sprite[r][c_idx];
+                        if (c[char]) {
+                            ctx.fillStyle = c[char];
+                            ctx.fillRect(c_idx * p, r * p, p + 0.5, p + 0.5);
+                        }
+                    }
+                }
+                ctx.restore();
+            },
+            flap() { this.speed = -this.jump; },
+            update() {
+                if(state.current === state.getReady) {
+                    this.y = canvas.height/2 - 50; 
+                    this.speed = 0;
+                } else {
+                    this.speed += this.gravity;
+                    this.y += this.speed;
+                    if(this.y + this.h/2 >= canvas.height - fg.h) {
+                        this.y = canvas.height - fg.h - this.h/2;
+                        if(state.current === state.game) state.current = state.over;
+                    }
+                    if(this.y - this.h/2 <= 0) {
+                        this.y = this.h/2;
+                        this.speed = 0;
+                    }
+                }
+            }
+        };
+
+        const pipes = {
+            position: [], dx: 2.5, w: 50, gap: 130,
+            draw() {
+                for(let i=0; i<this.position.length; i++) {
+                    let p = this.position[i];
+                    ctx.fillStyle = "#74bf2e"; // green
+                    ctx.strokeStyle = "#558c22"; // dark green outline
+                    ctx.lineWidth = 2;
+                    // Top pipe
+                    ctx.fillRect(p.x, 0, this.w, p.y);
+                    ctx.strokeRect(p.x, 0, this.w, p.y);
+                    // Bottom pipe
+                    let bottomY = p.y + this.gap;
+                    ctx.fillRect(p.x, bottomY, this.w, canvas.height - bottomY - fg.h);
+                    ctx.strokeRect(p.x, bottomY, this.w, canvas.height - bottomY - fg.h);
+                }
+            },
+            update() {
+                if(state.current !== state.game) return;
+                if(frames % 100 === 0) {
+                    this.position.push({ x: canvas.width, y: Math.max(50, Math.random() * (canvas.height - fg.h - this.gap - 50)) });
+                }
+                for(let i=0; i<this.position.length; i++) {
+                    let p = this.position[i];
+                    let bottomY = p.y + this.gap;
+
+                    // Collision
+                    if(bird.x + bird.w/2 > p.x && bird.x - bird.w/2 < p.x + this.w && 
+                       (bird.y - bird.h/2 < p.y || bird.y + bird.h/2 > bottomY)) {
+                        state.current = state.over;
+                    }
+
+                    p.x -= this.dx;
+                    if(p.x + this.w <= 0) {
+                        this.position.shift();
+                        score += 1;
+                        best = Math.max(score, best);
+                    }
+                }
+            },
+            reset() { this.position = []; }
+        };
+
+        function draw() {
+            ctx.fillStyle = "#70c5ce";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            pipes.draw();
+            fg.draw();
+            bird.draw();
+
+            ctx.fillStyle = "#FFF";
+            ctx.strokeStyle = "#000";
+            ctx.lineWidth = 2;
+            ctx.textAlign = "center";
+            
+            if(state.current === state.game) {
+                ctx.font = "bold 40px Courier New";
+                ctx.fillText(score, canvas.width/2, 50);
+                ctx.strokeText(score, canvas.width/2, 50);
+            } else if(state.current === state.getReady) {
+                ctx.font = "bold 25px Courier New";
+                ctx.fillText("TAP TO START", canvas.width/2, canvas.height/2);
+                ctx.strokeText("TAP TO START", canvas.width/2, canvas.height/2);
+            } else if(state.current === state.over) {
+                ctx.font = "bold 35px Courier New";
+                ctx.fillText("GAME OVER", canvas.width/2, canvas.height/2 - 40);
+                ctx.strokeText("GAME OVER", canvas.width/2, canvas.height/2 - 40);
+                ctx.font = "bold 25px Courier New";
+                ctx.fillText("SCORE: " + score, canvas.width/2, canvas.height/2);
+                ctx.strokeText("SCORE: " + score, canvas.width/2, canvas.height/2);
+                ctx.fillText("BEST: " + best, canvas.width/2, canvas.height/2 + 30);
+                ctx.strokeText("BEST: " + best, canvas.width/2, canvas.height/2 + 30);
+                ctx.fillText("TAP TO RESTART", canvas.width/2, canvas.height/2 + 80);
+                ctx.strokeText("TAP TO RESTART", canvas.width/2, canvas.height/2 + 80);
+            }
+        }
+
+        function update() {
+            bird.update();
+            pipes.update();
+        }
+
+        function loop() {
+            update();
+            draw();
+            frames++;
+            requestAnimationFrame(loop);
+        }
+
+        function handleInput() {
+            switch(state.current) {
+                case state.getReady: state.current = state.game; bird.flap(); break;
+                case state.game: bird.flap(); break;
+                case state.over: pipes.reset(); bird.speed = 0; score = 0; state.current = state.getReady; break;
+            }
+        }
+
+        window.addEventListener("mousedown", handleInput);
+        window.addEventListener("touchstart", (e) => { e.preventDefault(); handleInput(); }, {passive: false});
+        window.addEventListener("keydown", (e) => { if(e.code === "Space") handleInput(); });
+
+        loop();
+    </script>
+</body>
+</html>

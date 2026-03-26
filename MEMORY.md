@@ -1,0 +1,5 @@
+- 2026-03-26: Updated gateway.bind to 'loopback' to comply with Rule 6. Enforced Tailscale-only exposure via proxy to 127.0.0.1.
+- 2026-03-26: Added google/gemini-3-flash-preview to available models.
+- 2026-03-26: Registered Tailnet base URL: https://aibot-1.tail222d52.ts.net/
+- 2026-03-26: Deployed Chess web app to port 6069 and /chess/ path.
+- 2026-03-26: Decommissioned chess-web container and associated Tailscale routes.

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "skills": {
+    "1password": {
+      "version": "1.0.1",
+      "installedAt": 1774496016155
+    },
+    "gemini": {
+      "version": "1.0.0",
+      "installedAt": 1774496045141
+    },
+    "github": {
+      "version": "1.0.0",
+      "installedAt": 1774496054832
+    },
+    "gh-issues": {
+      "version": "1.0.0",
+      "installedAt": 1774496065556
+    },
+    "openai-whisper": {
+      "version": "1.0.0",
+      "installedAt": 1774496075956
+    },
+    "summarize": {
+      "version": "1.0.0",
+      "installedAt": 1774496086035
+    },
+    "xurl": {
+      "version": "1.0.0",
+      "installedAt": 1774496095980
+    }
+  }
+}
