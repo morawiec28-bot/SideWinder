@@ -3,3 +3,6 @@
 - 2026-03-26: Registered Tailnet base URL: https://aibot-1.tail222d52.ts.net/
 - 2026-03-26: Deployed Chess web app to port 6069 and /chess/ path.
 - 2026-03-26: Decommissioned chess-web container and associated Tailscale routes.
+- 2026-03-26: Deployed Digital Timer web app to port 6070 and /timer/ path.
+- 2026-03-26: Deployed Tic Tac Toe (Red & Black) web app to port 6071 and /ttt/ path.
+- 2026-03-26: Hardened `~/.openclaw` directory permissions to 700 to mitigate security audit warnings.
