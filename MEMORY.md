@@ -1,8 +1,3 @@
-- 2026-03-26: Updated gateway.bind to 'loopback' to comply with Rule 6. Enforced Tailscale-only exposure via proxy to 127.0.0.1.
-- 2026-03-26: Added google/gemini-3-flash-preview to available models.
-- 2026-03-26: Registered Tailnet base URL: https://aibot-1.tail222d52.ts.net/
-- 2026-03-26: Deployed Chess web app to port 6069 and /chess/ path.
-- 2026-03-26: Decommissioned chess-web container and associated Tailscale routes.
-- 2026-03-26: Deployed Digital Timer web app to port 6070 and /timer/ path.
-- 2026-03-26: Deployed Tic Tac Toe (Red & Black) web app to port 6071 and /ttt/ path.
-- 2026-03-26: Hardened `~/.openclaw` directory permissions to 700 to mitigate security audit warnings.
+- 2026-03-27: SideWinder registered as the dedicated Amazon Targets analytical protocol. SideWinder evaluates the 360-degree ASIN telemetry and will orchestrate SP-API syncs in M2.
+- 2026-03-27: Configured Anthropic API credentials and added Claude 3.5 Sonnet / Claude 3 Opus to the model matrix.
+- 2026-03-29: Stabilized system on Google Gemini 3 Flash after experiencing authentication failures and rate limiting on Anthropic and Gemini Pro clusters. Transitioned primary operational vector to Flash for high-integrity signal routing.
