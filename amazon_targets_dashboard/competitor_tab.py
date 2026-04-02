@@ -4,27 +4,42 @@ import os
 
 @st.cache_data
 def load_competitor_data():
-    file_path = "data/competitor_tracker.xlsx"
-    if not os.path.exists(file_path):
-        return pd.DataFrame()
+    comp_file = "data/competitor_tracker.xlsx"
+    target_file = "data/targets_source.xlsx"
+    
+    if not os.path.exists(comp_file):
+        return pd.DataFrame(), pd.DataFrame()
+        
     try:
-        df = pd.read_excel(file_path, sheet_name="Current")
-        # Ensure correct types
-        cols_to_numeric = ['Our Price', 'Retail Price', 'Sale Price']
+        # Load Competitor Data
+        df_comp = pd.read_excel(comp_file, sheet_name="Current")
+        cols_to_numeric = ['Our Price', 'Retail Price', 'Sale Price', 'Est. Vol']
         for col in cols_to_numeric:
-            if col in df.columns:
-                df[col] = pd.to_numeric(df[col], errors='coerce')
+            if col in df_comp.columns:
+                df_comp[col] = pd.to_numeric(df_comp[col], errors='coerce')
+                
+        df_comp['Comp Price'] = df_comp['Sale Price'].fillna(df_comp['Retail Price'])
+        df_comp['Diff.'] = df_comp['Comp Price'] - df_comp['Our Price']
         
-        # Calculate Effective Competitor Price (Sale Price fallback to Retail Price)
-        df['Comp Price'] = df['Sale Price'].fillna(df['Retail Price'])
-        
-        # Recalculate Diff: (Comp Price - Our Price). Positive = We are cheaper.
-        df['Diff.'] = df['Comp Price'] - df['Our Price']
-        
-        return df
+        # Load Target Data for Our Volume
+        if os.path.exists(target_file):
+            df_targets = pd.read_excel(target_file)
+            # Find the best match for 30-day volume. Could be '30 Day Sales', 'Monthly Unit Volume', or similar
+            vol_col = next((col for col in ['30 Day Sales', 'Monthly Unit Volume', 'Sales (30d)', 'Units (30d)'] if col in df_targets.columns), None)
+            
+            if vol_col:
+                # Group by SKU if there are duplicates (e.g., FBA/FBM)
+                df_our_vol = df_targets.groupby('SKU')[vol_col].sum().reset_index()
+                df_our_vol.rename(columns={vol_col: 'Our 30D Vol'}, inplace=True)
+            else:
+                df_our_vol = pd.DataFrame(columns=['SKU', 'Our 30D Vol'])
+        else:
+            df_our_vol = pd.DataFrame(columns=['SKU', 'Our 30D Vol'])
+            
+        return df_comp, df_our_vol
     except Exception as e:
-        st.error(f"Error loading competitor data: {e}")
-        return pd.DataFrame()
+        st.error(f"Error loading data: {e}")
+        return pd.DataFrame(), pd.DataFrame()
 
 def format_currency(val):
     if pd.isna(val):
@@ -33,11 +48,11 @@ def format_currency(val):
 
 def render_competitor_tab():
     st.markdown("### ⚔️ Competitor Tracker (Pillar 4)")
-    st.caption("Competitive Intelligence & Pricing Matrix")
+    st.caption("Competitive Intelligence & Market Share Estimation")
     
-    df = load_competitor_data()
+    df_comp, df_our_vol = load_competitor_data()
     
-    if df.empty:
+    if df_comp.empty:
         st.warning("⚠️ Competitor data source not found or empty. Please ensure data is loaded.")
         return
         
@@ -45,16 +60,16 @@ def render_competitor_tab():
     st.markdown("#### 🎯 Filters")
     f1, f2, f3 = st.columns(3)
     
-    sku_list = ["All"] + sorted(df['SKU'].dropna().unique().tolist())
-    brand_list = ["All"] + sorted(df['Brand'].dropna().unique().tolist())
-    priority_list = ["All"] + sorted(df['Priority'].dropna().unique().tolist())
+    sku_list = ["All"] + sorted(df_comp['SKU'].dropna().unique().tolist())
+    brand_list = ["All"] + sorted(df_comp['Brand'].dropna().unique().tolist())
+    priority_list = ["All"] + sorted(df_comp['Priority'].dropna().unique().tolist())
     
     selected_sku = f1.selectbox("Our SKU", sku_list)
     selected_brands = f2.multiselect("Competitor Brand", brand_list, default="All")
     selected_priority = f3.selectbox("Threat Priority", priority_list)
     
     # Apply Filters
-    filtered_df = df.copy()
+    filtered_df = df_comp.copy()
     if selected_sku != "All":
         filtered_df = filtered_df[filtered_df['SKU'] == selected_sku]
     if "All" not in selected_brands and len(selected_brands) > 0:
@@ -71,14 +86,17 @@ def render_competitor_tab():
         # --- SINGLE SKU MODE (Active Optimization Engine) ---
         our_price = filtered_df['Our Price'].iloc[0] if not filtered_df.empty else 0
         
-        # Calculate Rank
-        all_prices = filtered_df['Comp Price'].dropna().tolist()
-        all_prices.append(our_price)
-        all_prices = sorted(list(set(all_prices)))
-        rank = all_prices.index(our_price) + 1
-        total_ranked = len(all_prices)
+        # Merge Our Volume
+        our_vol = 0
+        if not df_our_vol.empty and selected_sku in df_our_vol['SKU'].values:
+            our_vol = df_our_vol.loc[df_our_vol['SKU'] == selected_sku, 'Our 30D Vol'].iloc[0]
+            
+        # Market Share Calculations
+        comp_vol_total = filtered_df['Est. Vol'].sum()
+        total_market_vol = our_vol + comp_vol_total
+        est_market_share = (our_vol / total_market_vol) if total_market_vol > 0 else 0
         
-        # Calculate Recommended Price Engine (Harden against outliers)
+        # Recommendation Engine
         high_threats = filtered_df[filtered_df['Priority'] == 'High']
         med_threats = filtered_df[filtered_df['Priority'] == 'Medium']
         low_threats = filtered_df[filtered_df['Priority'] == 'Low']
@@ -92,8 +110,7 @@ def render_competitor_tab():
         else:
             strike_zone = our_price
             
-        # Decision Matrix with 15% Guardrail
-        max_drop = our_price * 0.15  # Maximum allowable drop is 15%
+        max_drop = our_price * 0.15
         
         if pd.isna(strike_zone):
             target_price = our_price
@@ -113,32 +130,38 @@ def render_competitor_tab():
             target_price = our_price
             recommendation = "Optimal (Hold)"
             
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Our Price", f"${our_price:,.2f}", f"Rank: {rank} of {total_ranked}", delta_color="off")
+        # UI Metrics Layout
+        col1, col2, col3, col4 = st.columns(4)
         
-        # Display Target Price with recommendation direction
-        if "Manual Review" in recommendation:
-            m2.metric("Target Price", f"N/A", recommendation, delta_color="off")
-        elif recommendation == "Optimal (Hold)":
-            m2.metric("Target Price", f"${target_price:,.2f}", "Optimal", delta_color="off")
-        elif target_price > our_price:
-            m2.metric("Target Price", f"${target_price:,.2f}", f"+${target_price - our_price:,.2f} {recommendation}", delta_color="normal")
-        else:
-            m2.metric("Target Price", f"${target_price:,.2f}", f"-${our_price - target_price:,.2f} {recommendation}", delta_color="inverse")
+        with col1:
+            st.metric("Our Price", f"${our_price:,.2f}")
+            if "Manual Review" in recommendation:
+                st.metric("Target Price", f"N/A", recommendation, delta_color="off")
+            elif recommendation == "Optimal (Hold)":
+                st.metric("Target Price", f"${target_price:,.2f}", "Optimal", delta_color="off")
+            elif target_price > our_price:
+                st.metric("Target Price", f"${target_price:,.2f}", f"+${target_price - our_price:,.2f} {recommendation}", delta_color="normal")
+            else:
+                st.metric("Target Price", f"${target_price:,.2f}", f"-${our_price - target_price:,.2f} {recommendation}", delta_color="inverse")
+                
+        with col2:
+            st.metric("Our 30D Vol", f"{our_vol:,.0f}")
+            st.metric("Comp. Market Vol", f"{comp_vol_total:,.0f}")
             
-        m3.metric("Strike Zone (Median)", f"${strike_zone:,.2f}")
-        m4.metric("Tracked Competitors", len(filtered_df))
-        
+        with col3:
+            st.metric("Est. Market Share", f"{est_market_share:.1%}")
+            st.metric("Strike Zone (Median)", f"${strike_zone:,.2f}")
+            
+        with col4:
+            st.metric("Tracked Competitors", len(filtered_df))
+            
     else:
         # --- GLOBAL MODE ---
         tracked_skus = filtered_df['SKU'].nunique()
         total_competitors = filtered_df['Competitor ASIN'].nunique()
-        
-        # Win rate: instances where Diff. is > 0 (meaning Comp Price > Our Price)
         win_instances = len(filtered_df[filtered_df['Diff.'] > 0])
         total_instances = len(filtered_df.dropna(subset=['Diff.']))
         win_rate = (win_instances / total_instances) if total_instances > 0 else 0
-        
         avg_price_delta = filtered_df['Diff.'].mean()
         
         m1, m2, m3, m4 = st.columns(4)
@@ -160,18 +183,14 @@ def render_competitor_tab():
     display_cols = ['SKU', 'Our Price', 'Brand', 'Competitor ASIN', 'Competitor Product Title', 'Priority', 'Comp Price', 'Diff.', 'Est. Vol']
     view_df = filtered_df[display_cols].copy()
     
-    # Row-based styling for High Priority
     def style_row(row):
         styles = [''] * len(row)
-        
-        # Highlight Diff column
         diff_val = row['Diff.']
         if pd.notna(diff_val):
             diff_color = 'background-color: rgba(39, 174, 96, 0.2)' if diff_val > 0 else 'background-color: rgba(231, 76, 60, 0.2)' if diff_val < 0 else ''
             diff_idx = row.index.get_loc('Diff.')
             styles[diff_idx] = diff_color
             
-        # Highlight High Priority context
         if row['Priority'] == 'High':
             high_priority_color = 'background-color: rgba(243, 156, 18, 0.2); font-weight: bold;'
             for col in ['Brand', 'Competitor ASIN', 'Competitor Product Title', 'Priority']:
@@ -199,4 +218,4 @@ def render_competitor_tab():
     )
     
     st.markdown("---")
-    st.caption("Pillar 4 Module | High-Priority Threat Highlighting Active")
+    st.caption("Pillar 4 Module | Market Share Intelligence Active")
