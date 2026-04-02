@@ -78,13 +78,13 @@ def render_competitor_tab():
         rank = all_prices.index(our_price) + 1
         total_ranked = len(all_prices)
         
-        # Calculate Recommended Price Engine
+        # Calculate Recommended Price Engine (Harden against outliers)
         high_threats = filtered_df[filtered_df['Priority'] == 'High']
         med_threats = filtered_df[filtered_df['Priority'] == 'Medium']
         low_threats = filtered_df[filtered_df['Priority'] == 'Low']
         
         if not high_threats.empty:
-            strike_zone = high_threats['Comp Price'].min()
+            strike_zone = high_threats['Comp Price'].median()
         elif not med_threats.empty:
             strike_zone = med_threats['Comp Price'].median()
         elif not low_threats.empty:
@@ -92,36 +92,41 @@ def render_competitor_tab():
         else:
             strike_zone = our_price
             
-        # Decision Matrix
+        # Decision Matrix with 15% Guardrail
+        max_drop = our_price * 0.15  # Maximum allowable drop is 15%
+        
         if pd.isna(strike_zone):
             target_price = our_price
             recommendation = "Hold (No Data)"
-            rec_color = "off"
         elif our_price > strike_zone:
-            target_price = strike_zone - 0.05
-            recommendation = "Reduce (Undercut)"
-            rec_color = "normal"
+            proposed_target = strike_zone - 0.05
+            if (our_price - proposed_target) > max_drop:
+                target_price = our_price
+                recommendation = "⚠️ Manual Review (Excessive Drop Required)"
+            else:
+                target_price = proposed_target
+                recommendation = "Reduce (Undercut)"
         elif our_price < (strike_zone - 0.50):
             target_price = strike_zone - 0.05
             recommendation = "Raise (Margin Recovery)"
-            rec_color = "normal"
         else:
             target_price = our_price
             recommendation = "Optimal (Hold)"
-            rec_color = "off"
             
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Our Price", f"${our_price:,.2f}", f"Rank: {rank} of {total_ranked}", delta_color="off")
         
         # Display Target Price with recommendation direction
-        if recommendation == "Optimal (Hold)":
+        if "Manual Review" in recommendation:
+            m2.metric("Target Price", f"N/A", recommendation, delta_color="off")
+        elif recommendation == "Optimal (Hold)":
             m2.metric("Target Price", f"${target_price:,.2f}", "Optimal", delta_color="off")
         elif target_price > our_price:
             m2.metric("Target Price", f"${target_price:,.2f}", f"+${target_price - our_price:,.2f} {recommendation}", delta_color="normal")
         else:
             m2.metric("Target Price", f"${target_price:,.2f}", f"-${our_price - target_price:,.2f} {recommendation}", delta_color="inverse")
             
-        m3.metric("Strike Zone (Baseline)", f"${strike_zone:,.2f}")
+        m3.metric("Strike Zone (Median)", f"${strike_zone:,.2f}")
         m4.metric("Tracked Competitors", len(filtered_df))
         
     else:
@@ -181,4 +186,4 @@ def render_competitor_tab():
     )
     
     st.markdown("---")
-    st.caption("Pillar 4 Module | Priority-Weighted Margin Optimization Active")
+    st.caption("Pillar 4 Module | Outlier-Resistant Margin Engine Active (15% Guardrail)")
