@@ -160,14 +160,27 @@ def render_competitor_tab():
     display_cols = ['SKU', 'Our Price', 'Brand', 'Competitor ASIN', 'Competitor Product Title', 'Priority', 'Comp Price', 'Diff.', 'Est. Vol']
     view_df = filtered_df[display_cols].copy()
     
-    # Styling
-    def highlight_diff(val):
-        if pd.isna(val):
-            return ''
-        color = 'rgba(39, 174, 96, 0.2)' if val > 0 else 'rgba(231, 76, 60, 0.2)' if val < 0 else ''
-        return f'background-color: {color}'
+    # Row-based styling for High Priority
+    def style_row(row):
+        styles = [''] * len(row)
         
-    styled_df = view_df.style.map(highlight_diff, subset=['Diff.']).format({
+        # Highlight Diff column
+        diff_val = row['Diff.']
+        if pd.notna(diff_val):
+            diff_color = 'background-color: rgba(39, 174, 96, 0.2)' if diff_val > 0 else 'background-color: rgba(231, 76, 60, 0.2)' if diff_val < 0 else ''
+            diff_idx = row.index.get_loc('Diff.')
+            styles[diff_idx] = diff_color
+            
+        # Highlight High Priority context
+        if row['Priority'] == 'High':
+            high_priority_color = 'background-color: rgba(243, 156, 18, 0.2); font-weight: bold;'
+            for col in ['Brand', 'Competitor ASIN', 'Competitor Product Title', 'Priority']:
+                idx = row.index.get_loc(col)
+                styles[idx] = high_priority_color
+                
+        return styles
+        
+    styled_df = view_df.style.apply(style_row, axis=1).format({
         'Our Price': format_currency,
         'Comp Price': format_currency,
         'Diff.': format_currency,
@@ -186,4 +199,4 @@ def render_competitor_tab():
     )
     
     st.markdown("---")
-    st.caption("Pillar 4 Module | Outlier-Resistant Margin Engine Active (15% Guardrail)")
+    st.caption("Pillar 4 Module | High-Priority Threat Highlighting Active")
