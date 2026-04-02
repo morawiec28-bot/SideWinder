@@ -10,13 +10,17 @@ def load_competitor_data():
     try:
         df = pd.read_excel(file_path, sheet_name="Current")
         # Ensure correct types
-        df['Our Price'] = pd.to_numeric(df['Our Price'], errors='coerce')
-        df['Retail Price'] = pd.to_numeric(df['Retail Price'], errors='coerce')
-        df['Sale Price'] = pd.to_numeric(df['Sale Price'], errors='coerce')
-        df['Diff.'] = pd.to_numeric(df['Diff.'], errors='coerce')
+        cols_to_numeric = ['Our Price', 'Retail Price', 'Sale Price']
+        for col in cols_to_numeric:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors='coerce')
         
-        # Calculate Effective Competitor Price
+        # Calculate Effective Competitor Price (Sale Price fallback to Retail Price)
         df['Comp Price'] = df['Sale Price'].fillna(df['Retail Price'])
+        
+        # Recalculate Diff: (Comp Price - Our Price). Positive = We are cheaper.
+        df['Diff.'] = df['Comp Price'] - df['Our Price']
+        
         return df
     except Exception as e:
         st.error(f"Error loading competitor data: {e}")
@@ -37,30 +41,6 @@ def render_competitor_tab():
         st.warning("⚠️ Competitor data source not found or empty. Please ensure data is loaded.")
         return
         
-    # Top KPI Metrics
-    tracked_skus = df['SKU'].nunique()
-    total_competitors = df['Competitor ASIN'].nunique()
-    
-    # Win rate: instances where Diff. is > 0 (meaning we are cheaper)
-    win_instances = len(df[df['Diff.'] > 0])
-    total_instances = len(df.dropna(subset=['Diff.']))
-    win_rate = (win_instances / total_instances) if total_instances > 0 else 0
-    
-    avg_price_delta = df['Diff.'].mean()
-    
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric(label="Tracked SKUs", value=tracked_skus)
-    m2.metric(label="Total Competitor ASINs", value=total_competitors)
-    m3.metric(label="Win Rate (Price)", value=f"{win_rate:.0%}")
-    m4.metric(
-        label="Avg Price Delta", 
-        value=f"${avg_price_delta:,.2f}",
-        delta=f"{avg_price_delta:,.2f}",
-        delta_color="normal" if avg_price_delta >= 0 else "inverse"
-    )
-    
-    st.markdown("---")
-    
     # Filter Controls
     st.markdown("#### 🎯 Filters")
     f1, f2, f3 = st.columns(3)
@@ -83,6 +63,91 @@ def render_competitor_tab():
         filtered_df = filtered_df[filtered_df['Priority'] == selected_priority]
         
     st.markdown("<br>", unsafe_allow_html=True)
+    
+    # Dynamic KPI Metrics
+    st.markdown("#### 📈 Key Metrics")
+    
+    if selected_sku != "All":
+        # --- SINGLE SKU MODE (Active Optimization Engine) ---
+        our_price = filtered_df['Our Price'].iloc[0] if not filtered_df.empty else 0
+        
+        # Calculate Rank
+        all_prices = filtered_df['Comp Price'].dropna().tolist()
+        all_prices.append(our_price)
+        all_prices = sorted(list(set(all_prices)))
+        rank = all_prices.index(our_price) + 1
+        total_ranked = len(all_prices)
+        
+        # Calculate Recommended Price Engine
+        high_threats = filtered_df[filtered_df['Priority'] == 'High']
+        med_threats = filtered_df[filtered_df['Priority'] == 'Medium']
+        low_threats = filtered_df[filtered_df['Priority'] == 'Low']
+        
+        if not high_threats.empty:
+            strike_zone = high_threats['Comp Price'].min()
+        elif not med_threats.empty:
+            strike_zone = med_threats['Comp Price'].median()
+        elif not low_threats.empty:
+            strike_zone = low_threats['Comp Price'].median()
+        else:
+            strike_zone = our_price
+            
+        # Decision Matrix
+        if pd.isna(strike_zone):
+            target_price = our_price
+            recommendation = "Hold (No Data)"
+            rec_color = "off"
+        elif our_price > strike_zone:
+            target_price = strike_zone - 0.05
+            recommendation = "Reduce (Undercut)"
+            rec_color = "normal"
+        elif our_price < (strike_zone - 0.50):
+            target_price = strike_zone - 0.05
+            recommendation = "Raise (Margin Recovery)"
+            rec_color = "normal"
+        else:
+            target_price = our_price
+            recommendation = "Optimal (Hold)"
+            rec_color = "off"
+            
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Our Price", f"${our_price:,.2f}", f"Rank: {rank} of {total_ranked}", delta_color="off")
+        
+        # Display Target Price with recommendation direction
+        if recommendation == "Optimal (Hold)":
+            m2.metric("Target Price", f"${target_price:,.2f}", "Optimal", delta_color="off")
+        elif target_price > our_price:
+            m2.metric("Target Price", f"${target_price:,.2f}", f"+${target_price - our_price:,.2f} {recommendation}", delta_color="normal")
+        else:
+            m2.metric("Target Price", f"${target_price:,.2f}", f"-${our_price - target_price:,.2f} {recommendation}", delta_color="inverse")
+            
+        m3.metric("Strike Zone (Baseline)", f"${strike_zone:,.2f}")
+        m4.metric("Tracked Competitors", len(filtered_df))
+        
+    else:
+        # --- GLOBAL MODE ---
+        tracked_skus = filtered_df['SKU'].nunique()
+        total_competitors = filtered_df['Competitor ASIN'].nunique()
+        
+        # Win rate: instances where Diff. is > 0 (meaning Comp Price > Our Price)
+        win_instances = len(filtered_df[filtered_df['Diff.'] > 0])
+        total_instances = len(filtered_df.dropna(subset=['Diff.']))
+        win_rate = (win_instances / total_instances) if total_instances > 0 else 0
+        
+        avg_price_delta = filtered_df['Diff.'].mean()
+        
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric(label="Tracked SKUs", value=tracked_skus)
+        m2.metric(label="Total Competitor ASINs", value=total_competitors)
+        m3.metric(label="Win Rate (Price)", value=f"{win_rate:.0%}")
+        m4.metric(
+            label="Avg Price Delta", 
+            value=f"${avg_price_delta:,.2f}",
+            delta=f"{avg_price_delta:,.2f}",
+            delta_color="normal" if avg_price_delta >= 0 else "inverse"
+        )
+    
+    st.markdown("---")
     
     # Matrix View
     st.markdown("#### 📊 Competitive Matrix")
@@ -116,4 +181,4 @@ def render_competitor_tab():
     )
     
     st.markdown("---")
-    st.caption("Pillar 4 Module | Data sourced from Local Excel Engine")
+    st.caption("Pillar 4 Module | Priority-Weighted Margin Optimization Active")
