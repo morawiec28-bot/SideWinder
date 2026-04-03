@@ -1,0 +1,11 @@
+streamlit
+pandas
+python-amazon-sp-api
+python-dotenv
+sqlalchemy
+openpyxl
+plotly
+requests
+pytz
+google-generativeai
+streamlit-aggrid==0.3.4

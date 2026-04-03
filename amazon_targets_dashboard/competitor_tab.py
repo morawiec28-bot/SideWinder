@@ -23,11 +23,11 @@ def load_competitor_data():
         
         # Load Target Data for Our Volume
         if os.path.exists(target_file):
-            df_targets = pd.read_excel(target_file)
+            df_targets = pd.read_excel(target_file, sheet_name="Targets", skiprows=2)
             # Find the best match for monthly volume based on master file schema
-            vol_col = next((col for col in ['Units Sold 30 Days', 'Estimated Volume/m', 'Monthly Unit Volume', '30 Day Sales'] if col in df_targets.columns), None)
+            vol_col = next((col for col in ['Estimated Volume/m', 'Units Sold 30 Days', 'Monthly Unit Volume', '30 Day Sales'] if col in df_targets.columns), None)
             
-            if vol_col:
+            if vol_col and 'SKU' in df_targets.columns:
                 # Group by SKU if there are duplicates (e.g., FBA/FBM)
                 df_our_vol = df_targets.groupby('SKU')[vol_col].sum().reset_index()
                 df_our_vol.rename(columns={vol_col: 'Our 30D Vol'}, inplace=True)

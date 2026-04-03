@@ -1,0 +1,15 @@
+services:
+  targets-dashboard:
+    build: .
+    container_name: amazon_targets_dashboard
+    ports:
+      - "127.0.0.1:8501:8501"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+
+networks:
+  default:
+    name: targets_network

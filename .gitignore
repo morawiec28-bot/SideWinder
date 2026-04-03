@@ -1,0 +1,41 @@
+# API Keys & Secrets
+*.env
+*.env.*
+.env
+.env.template
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Node Modules
+node_modules/
+package-lock.json
+
+# Streamlit
+.streamlit/
+
+# Databases & Data Files
+*.sqlite
+*.sqlite3
+*.db
+*.csv
+*.xlsx
+
+# Specific Data Directories (block contents but keep directory if needed)
+data/
+amazon_targets_dashboard/data/
+targets_source.xlsx
+
+# Temporary / Debug Scripts
+test_*.py
+fix_*.py
+debug_*.py
+revert_*.py
+rewrite_*.py
+force_*.py
+strip_*.py
+*.patch
+analyze_*.js
