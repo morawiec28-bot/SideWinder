@@ -455,181 +455,78 @@ with col_main:
     total_acos = (total_ppc_spend / total_ppc_sales) if total_ppc_sales > 0 else 0
     total_tacos = (total_ppc_spend / total_sales) if total_sales > 0 else 0
 
-    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-    kpi1.metric("Total Sales (30d)", f"${total_sales:,.2f}")
-    kpi2.metric("Organic Sales (30d)", f"${total_organic_sales:,.2f}")
-    kpi3.metric("PPC Sales (30d)", f"${total_ppc_sales:,.2f}")
-    kpi4.metric("% Organic Sales", f"{organic_sales_pct:.1%}")
+    # Pages
+    page = st.sidebar.radio("🧭 Navigation", 
+                            ["🦅 War Room (Mission Control)",
+                             "📊 360-View Dashboard", 
+                             "💰 Profitability (Pillar 2)", 
+                             "⚔️ Competitor Tracker (Pillar 4)"])
 
-    st.markdown("---")
-    
-    kpi5, kpi6, kpi7, kpi8, kpi9 = st.columns(5)
-    kpi5.metric("Units Sold (30d)", f"{total_units_sold_30d:,.0f}")
-    kpi6.metric("Estimated Sales (next 30d)", f"${estimated_sales_next_30d:,.2f}")
-    kpi7.metric("Estimated Volume (next 30d)", f"{total_estimated_volume:,.0f}")
-    kpi8.metric("ACoS (30d)", f"{total_acos:.1%}")
-    kpi9.metric("TACoS (30d)", f"{total_tacos:.1%}")
+    if page == "🦅 War Room (Mission Control)":
+        from war_room_tab import render_war_room_tab
+        render_war_room_tab()
 
-    tab_360, tab_inv_sync, tab_profit, tab_comp = st.tabs(["📊 360-View Dashboard", "🔄 FBA Inventory Sync", "💰 Profitability (Pillar 2)", "⚔️ Competitor Tracker (Pillar 4)"])
-
-    with tab_inv_sync:
-        st.markdown("### 🔄 FBA Inventory Sync — Partial Test")
-        st.caption("Pulls live FBA inventory from Amazon SP-API for all ASINs in the master list.")
-
-        col_sync_btn, col_sync_status = st.columns([1, 3])
-
-        if "inv_sync_result" not in st.session_state:
-            st.session_state.inv_sync_result = None
-        if "inv_sync_ts" not in st.session_state:
-            st.session_state.inv_sync_ts = None
-        if "inv_sync_error" not in st.session_state:
-            st.session_state.inv_sync_error = None
-
-        with col_sync_btn:
-            run_sync = st.button("▶ Run Inventory Sync", use_container_width=True, type="primary")
-
-        if run_sync:
-            st.session_state.inv_sync_result = None
-            st.session_state.inv_sync_error = None
-
-            # Build master ASIN/SKU pairs from loaded DataFrame
-            pairs = list(zip(
-                df_merged["SKU"].str.upper().str.strip(),
-                df_merged["ASIN"].str.strip()
-            ))
-            # Deduplicate
-            seen_s = set()
-            unique_pairs = []
-            for p in pairs:
-                if p[0] not in seen_s and p[0] not in ("SKU", "NAN", ""):
-                    seen_s.add(p[0])
-                    unique_pairs.append(p)
-
-            progress_bar = st.progress(0, text="Initializing...")
-            status_text = st.empty()
-
-            def update_progress(msg, pct):
-                progress_bar.progress(pct / 100, text=msg)
-                status_text.markdown(f"**{msg}**")
-
-            try:
-                result_df = run_inventory_sync(unique_pairs, progress_callback=update_progress)
-                # Hard save to disk to survive Streamlit reruns/tab switching
-                result_df.to_csv("data/last_sync.csv", index=False)
-                
-                st.session_state.inv_sync_result = result_df
-                st.session_state.inv_sync_df = result_df  # Store for 360-View merge
-                st.session_state.inv_sync_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S UTC")
-                
-                # Also save timestamp
-                with open("data/last_sync_time.txt", "w") as f:
-                    f.write(st.session_state.inv_sync_ts)
-                    
-                progress_bar.progress(1.0, text="✅ Complete")
-                status_text.success(f"✅ Sync complete — {len(result_df)} SKUs loaded.")
-                status_text.info("📊 Refreshing dashboard with live telemetry...")
-                time.sleep(1.5)
-                st.rerun()
-            except Exception as e:
-                st.session_state.inv_sync_error = str(e)
-                progress_bar.empty()
-                status_text.error(f"❌ Sync failed: {e}")
-
-        if st.session_state.inv_sync_result is not None:
-            df_inv = st.session_state.inv_sync_result.copy()
-            ts = st.session_state.inv_sync_ts
-
-            st.markdown(f"**Last Synced:** `{ts}`")
-
-            # KPI summary row
-            num_cols = ["FBA Available", "Reserved", "Inbound (Pending)", "Total FBA"]
-            for c in num_cols:
-                df_inv[c] = pd.to_numeric(df_inv[c], errors="coerce")
-
-            k1, k2, k3, k4, k5 = st.columns(5)
-            k1.metric("Total SKUs", len(df_inv))
-            matched = df_inv["FBA Available"].notna().sum()
-            k2.metric("Matched in Amazon", int(matched))
-            k3.metric("Total FBA Available", int(df_inv["FBA Available"].fillna(0).sum()))
-            k4.metric("Total Reserved", int(df_inv["Reserved"].fillna(0).sum()))
-            k5.metric("Total Inbound", int(df_inv["Inbound (Pending)"].fillna(0).sum()))
-
-            st.markdown("---")
-
-            # Searchable table
-            inv_search = st.text_input("🔍 Filter SKU / ASIN", "", key="inv_search")
-            df_inv_display = df_inv.copy()
-            if inv_search:
-                mask = (
-                    df_inv_display["SKU"].str.contains(inv_search, case=False, na=False) |
-                    df_inv_display["ASIN"].str.contains(inv_search, case=False, na=False)
-                )
-                df_inv_display = df_inv_display[mask]
-
-            def color_fba(val):
-                try:
-                    v = float(val)
-                    if v == 0:
-                        return "background-color: rgba(220, 38, 38, 0.15); color: #b91c1c; font-weight: bold;"
-                    elif v < 20:
-                        return "background-color: rgba(245, 158, 11, 0.15); color: #d97706; font-weight: bold;"
-                    else:
-                        return "background-color: rgba(5, 150, 105, 0.15); color: #047857; font-weight: bold;"
-                except (ValueError, TypeError):
-                    return "color: #64748b"
-
-            def color_excess(val):
-                if val == "⚠️ YES":
-                    return "background-color: rgba(220, 38, 38, 0.15); color: #b91c1c; font-weight: bold;"
-                elif val == "✅ NO":
-                    return "background-color: rgba(5, 150, 105, 0.15); color: #047857; font-weight: bold;"
-                return "color: #64748b"
-
-            styled_inv = df_inv_display.style
-            if "FBA Available" in df_inv_display.columns:
-                styled_inv = styled_inv.map(color_fba, subset=["FBA Available"])
-            if "Total FBA" in df_inv_display.columns:
-                styled_inv = styled_inv.map(color_fba, subset=["Total FBA"])
-            if "Excess Flag" in df_inv_display.columns:
-                styled_inv = styled_inv.map(color_excess, subset=["Excess Flag"])
-
-            st.dataframe(styled_inv, use_container_width=True, height=600)
-
-            # Download button
-            csv_data = df_inv.to_csv(index=False).encode("utf-8")
-            st.download_button(
-                "⬇️ Download CSV",
-                csv_data,
-                file_name=f"fba_inventory_sync_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
-                mime="text/csv"
-            )
-
-        elif st.session_state.inv_sync_error:
-            st.error(f"Last sync error: {st.session_state.inv_sync_error}")
-        else:
-            st.info("Click **▶ Run Inventory Sync** to pull live FBA data from Amazon SP-API.")
-
-    with tab_profit:
-        import sys
-        sys.path.append('.')
-        from profit_tab import render_profit_tab
-        render_profit_tab()
-
-    with tab_comp:
-        import sys
-        sys.path.append('.')
-        from competitor_tab import render_competitor_tab
-        render_competitor_tab()
-
-    with tab_360:
+    elif page == "📊 360-View Dashboard":
         st.markdown("### 📊 360-View Dashboard")
         
+        # Dashboard KPIs (Global)
+        kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+        kpi1.metric("Total Sales (30d)", f"${total_sales:,.2f}")
+        kpi2.metric("Organic Sales (30d)", f"${total_organic_sales:,.2f}")
+        kpi3.metric("PPC Sales (30d)", f"${total_ppc_sales:,.2f}")
+        kpi4.metric("% Organic Sales", f"{organic_sales_pct:.1%}")
+
+        st.markdown("---")
+        
+        kpi5, kpi6, kpi7, kpi8, kpi9 = st.columns(5)
+        kpi5.metric("Units Sold (30d)", f"{total_units_sold_30d:,.0f}")
+        kpi6.metric("Estimated Sales (next 30d)", f"${estimated_sales_next_30d:,.2f}")
+        kpi7.metric("Estimated Volume (next 30d)", f"{total_estimated_volume:,.0f}")
+        kpi8.metric("ACoS (30d)", f"{total_acos:.1%}")
+        kpi9.metric("TACoS (30d)", f"{total_tacos:.1%}")
+
+        st.markdown("---")
+
+        # FBA Sync Section (Integrated)
+        with st.expander("🔄 FBA Inventory Sync Console", expanded=False):
+            st.markdown("#### Live FBA Telemetry Pull")
+            st.caption("Pulls live inventory from SP-API for all active ASINs.")
+            
+            col_sync_btn, col_sync_status = st.columns([1, 3])
+            
+            if "inv_sync_result" not in st.session_state:
+                st.session_state.inv_sync_result = None
+            
+            run_sync = col_sync_btn.button("▶ Run Sync Now", use_container_width=True)
+            
+            if run_sync:
+                pairs = list(zip(df_merged["SKU"].str.upper().str.strip(), df_merged["ASIN"].str.strip()))
+                seen_s = set()
+                unique_pairs = []
+                for p in pairs:
+                    if p[0] not in seen_s and p[0] not in ("SKU", "NAN", ""):
+                        seen_s.add(p[0])
+                        unique_pairs.append(p)
+
+                progress_bar = st.progress(0, text="Initializing...")
+                
+                try:
+                    from sp_inventory_sync import run_inventory_sync
+                    result_df = run_inventory_sync(unique_pairs, progress_callback=lambda msg, pct: progress_bar.progress(pct/100, text=msg))
+                    result_df.to_csv("data/last_sync.csv", index=False)
+                    st.session_state.inv_sync_df = result_df
+                    st.session_state.inv_sync_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S UTC")
+                    with open("data/last_sync_time.txt", "w") as f: f.write(st.session_state.inv_sync_ts)
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Sync Failed: {e}")
+
         if st.session_state.get("live_data_loaded", False):
             st.info(f"✅ **Live SP-API data loaded** — Last sync: `{st.session_state.get('live_sync_ts', 'Unknown')}`")
         else:
             st.warning("⚠️ **Showing offline/static Excel data.** Run an Inventory Sync to see live Amazon data.")
         
-        # Display the centrally-merged DataFrame!
+        # Display Dataframe logic...
         df_display_with_sync = df_merged.copy()
         
         search_query = st.text_input("Search SKU or ASIN", "")
@@ -648,14 +545,12 @@ with col_main:
             return "color: #475569"
 
         def format_acos(val):
-            # Values are stored as whole-number % (e.g. 20.0 = 20%)
             try:
                 v = float(val)
             except (ValueError, TypeError):
                 return "color: #475569"
             if pd.isna(v) or v == 0:
                 return "color: #475569"
-            # Normalize: if somehow still a decimal (e.g. 0.20), convert to percent
             if 0 < v <= 1.0:
                 v = v * 100
             if v <= 25:
@@ -665,16 +560,12 @@ with col_main:
             else:
                 return "background-color: rgba(220, 38, 38, 0.15); color: #b91c1c; font-weight: bold;"
 
-        # Build column list, include inventory if available
         display_cols = ['SKU', 'ASIN', 'ABC Class', 'Product Category', 'Retail Price']
         if 'FBA Available' in df_display.columns:
             display_cols.extend(['FBA Available', 'Reserved', 'Inbound (Pending)'])
         display_cols.extend(['Total FBA', 'Units Sold 7 Days', 'Units Sold 30 Days', 'Monthly Unit Volume', '7 Day Sales', '30 Day Sales', 'PPC Spend', 'PPC SALES', 'PPC ACOS', 'Recommendation', 'Excess Units'])
         
-        # Filter to only columns that exist
         display_cols = [c for c in display_cols if c in df_display.columns]
-        
-        # Force all display columns back to pure numerics where possible so Streamlit sorts them mathematically
         df_num = df_display[display_cols].copy()
         
         for col in ['7 Day Sales', '30 Day Sales', 'Retail Price', 'PPC Spend', 'PPC SALES', 'PPC ACOS', 
@@ -683,13 +574,9 @@ with col_main:
             if col in df_num.columns:
                 df_num[col] = pd.to_numeric(df_num[col].astype(str).str.replace('—', '0').str.replace('$', '', regex=False).str.replace('%', '', regex=False).str.replace(',', '', regex=False), errors='coerce').fillna(0)
 
-        # Fix ACoS decimal shift for Streamlit column_config
         if 'PPC ACOS' in df_num.columns:
-            # If the data is stored as a decimal (e.g. 0.20), multiply by 100 for proper display (20.00%)
-            # because Streamlit NumberColumn '%.2f %%' just adds the % sign, it doesn't do the math.
             df_num.loc[df_num['PPC ACOS'] <= 1.0, 'PPC ACOS'] = df_num['PPC ACOS'] * 100
 
-        # Build Streamlit Column Config for formatting
         col_cfg = {
             "7 Day Sales": st.column_config.NumberColumn("7 Day Sales", format="$%.2f"),
             "30 Day Sales": st.column_config.NumberColumn("30 Day Sales", format="$%.2f"),
@@ -707,10 +594,8 @@ with col_main:
             "Excess Units": st.column_config.NumberColumn("Excess Units", format="%d")
         }
 
-        # Apply conditional formatting visually using Pandas style (but keeping underlying data numeric)
         styled_df = df_num.style.map(format_acos, subset=['PPC ACOS'] if 'PPC ACOS' in df_num.columns else None).map(format_abc, subset=['ABC Class'] if 'ABC Class' in df_num.columns else None)
-
-        st.dataframe(styled_df, use_container_width=True, column_config=col_cfg)
+        st.dataframe(styled_df, use_container_width=True, height=600, column_config=col_cfg)
 
         st.markdown("### 🔥 Top 80% Volume Drivers (Pareto)")
         df_pareto = df_display[df_display['Monthly Unit Volume'] > 0].copy()
@@ -720,7 +605,6 @@ with col_main:
         df_pareto['Cum_Pct'] = df_pareto['Cum_Vol'] / total_pareto_vol
         df_top80 = df_pareto[df_pareto['Cum_Pct'] <= 0.8]
 
-        # Top 80 Table Formatting
         df_top80_num = df_top80[['SKU', 'ASIN', 'Monthly Unit Volume', '30 Day Sales', 'PPC ACOS']].copy()
         for col in ['Monthly Unit Volume', '30 Day Sales', 'PPC ACOS']:
             df_top80_num[col] = pd.to_numeric(df_top80_num[col].astype(str).str.replace('—', '0').str.replace('$', '', regex=False).str.replace('%', '', regex=False).str.replace(',', '', regex=False), errors='coerce').fillna(0)
@@ -733,24 +617,17 @@ with col_main:
             "30 Day Sales": st.column_config.NumberColumn("30 Day Sales", format="$%.2f"),
             "PPC ACOS": st.column_config.NumberColumn("PPC ACOS", format="%.2f %%")
         }
-
         st.dataframe(df_top80_num, use_container_width=True, column_config=col_cfg_80)
 
         st.markdown("### 🗂️ Category Performance")
-
-        # Pre-process for accurate aggregation
         df_cat_calc = df_display.copy()
-        
-        # Safely convert to numeric
         for col in ['Total FBA', 'Avg Projector', 'Monthly Unit Volume', 'Excess Units', '30 Day Sales', 'PPC SALES', 'PPC ACOS']:
             if col in df_cat_calc.columns:
                 df_cat_calc[col] = pd.to_numeric(df_cat_calc[col].astype(str).str.replace('—', '0').str.replace('$', '').str.replace('%', '').str.replace(',', ''), errors='coerce').fillna(0)
-                
         df_cat_calc['30 Day Sales Num'] = df_cat_calc['30 Day Sales']
         df_cat_calc['PPC SALES Num'] = df_cat_calc['PPC SALES']
         df_cat_calc['PPC ACOS Num'] = df_cat_calc['PPC ACOS']
         df_cat_calc['PPC Spend Num'] = df_cat_calc['PPC SALES Num'] * df_cat_calc['PPC ACOS Num']
-
         df_category = df_cat_calc.groupby('Product Category').agg(
             Active_SKUs=('SKU', 'count'),
             Total_FBA=('Total FBA', 'sum'),
@@ -761,46 +638,14 @@ with col_main:
             PPC_Spend=('PPC Spend Num', 'sum'),
             Excess_Units=('Excess Units', 'sum')
         ).reset_index()
-
-        df_category['PPC_ACOS'] = df_category.apply(
-            lambda x: x['PPC_Spend'] / x['PPC_Sales'] if x['PPC_Sales'] > 0 else 0, axis=1
-        )
-
-        df_category = df_category.rename(columns={
-            'Active_SKUs': 'Active SKUs',
-            'Total_FBA': 'Total FBA',
-            'Avg_Projector': 'Avg Projector',
-            'Monthly_Unit_Volume': 'Monthly Unit Volume',
-            'Sales_30_Day': '30 Day Sales',
-            'PPC_Sales': 'PPC SALES',
-            'PPC_Spend': 'PPC Spend',
-            'Excess_Units': 'Excess Units',
-            'PPC_ACOS': 'PPC ACOS'
-        })
-
+        df_category['PPC_ACOS'] = df_category.apply(lambda x: x['PPC_Spend'] / x['PPC_Sales'] if x['PPC_Sales'] > 0 else 0, axis=1)
+        df_category = df_category.rename(columns={'Active_SKUs': 'Active SKUs', 'Total_FBA': 'Total FBA', 'Avg_Projector': 'Avg Projector', 'Monthly_Unit_Volume': 'Monthly Unit Volume', 'Sales_30_Day': '30 Day Sales', 'PPC_Sales': 'PPC SALES', 'PPC_Spend': 'PPC Spend', 'Excess_Units': 'Excess Units', 'PPC_ACOS': 'PPC ACOS'})
         df_category = df_category.sort_values(by='30 Day Sales', ascending=False)
-
-        col_cfg_cat = {
-            "Active SKUs": st.column_config.NumberColumn("Active SKUs", format="%d"),
-            "Total FBA": st.column_config.NumberColumn("Total FBA", format="%d"),
-            "Monthly Unit Volume": st.column_config.NumberColumn("Monthly Vol", format="%.2f"),
-            "30 Day Sales": st.column_config.NumberColumn("30 Day Sales", format="$%.2f"),
-            "PPC Spend": st.column_config.NumberColumn("PPC Spend", format="$%.2f"),
-            "PPC SALES": st.column_config.NumberColumn("PPC SALES", format="$%.2f"),
-            "PPC ACOS": st.column_config.NumberColumn("PPC ACOS", format="%.2f %%"),
-            "Excess Units": st.column_config.NumberColumn("Excess Units", format="%d")
-        }
-
-        # Fix Category ACoS decimal shift
+        col_cfg_cat = {"Active SKUs": st.column_config.NumberColumn("Active SKUs", format="%d"), "Total FBA": st.column_config.NumberColumn("Total FBA", format="%d"), "Monthly Unit Volume": st.column_config.NumberColumn("Monthly Vol", format="%.2f"), "30 Day Sales": st.column_config.NumberColumn("30 Day Sales", format="$%.2f"), "PPC Spend": st.column_config.NumberColumn("PPC Spend", format="$%.2f"), "PPC SALES": st.column_config.NumberColumn("PPC SALES", format="$%.2f"), "PPC ACOS": st.column_config.NumberColumn("PPC ACOS", format="%.2f %%"), "Excess Units": st.column_config.NumberColumn("Excess Units", format="%d")}
         df_category_num = df_category.copy()
         if 'PPC ACOS' in df_category_num.columns:
             df_category_num.loc[df_category_num['PPC ACOS'] <= 1.0, 'PPC ACOS'] = df_category_num['PPC ACOS'] * 100
-            
-        styled_cat = df_category_num[[
-            'Product Category', 'Active SKUs', 'Total FBA', 'Avg Projector',
-            'Monthly Unit Volume', '30 Day Sales', 'PPC Spend', 'PPC SALES', 'PPC ACOS', 'Excess Units'
-        ]].style.map(format_acos, subset=['PPC ACOS'])
-
+        styled_cat = df_category_num[['Product Category', 'Active SKUs', 'Total FBA', 'Avg Projector', 'Monthly Unit Volume', '30 Day Sales', 'PPC Spend', 'PPC SALES', 'PPC ACOS', 'Excess Units']].style.map(format_acos, subset=['PPC ACOS'])
         st.dataframe(styled_cat, use_container_width=True, column_config=col_cfg_cat)
 
         st.markdown("### 📝 Manual Override Console")
@@ -812,5 +657,13 @@ with col_main:
                 save_override(target_sku, "monthly_vol_override", override_val)
                 st.success(f"Override saved for {target_sku}")
 
+    elif page == "💰 Profitability (Pillar 2)":
+        from profit_tab import render_profit_tab
+        render_profit_tab()
+        
+    elif page == "⚔️ Competitor Tracker (Pillar 4)":
+        from competitor_tab import render_competitor_tab
+        render_competitor_tab()
+
         st.markdown("---")
-        st.caption("SideWinder v1.2.0 | Operational Environment: OpenClaw")
+        st.caption("SideWinder v1.3.0-rc | Operational Environment: OpenClaw")
