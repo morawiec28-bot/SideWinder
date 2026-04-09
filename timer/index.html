@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Digital Timer</title>
+    <style>
+        @font-face {
+            font-family: 'Digital';
+            src: url('https://fonts.cdnfonts.com/s/14515/digital-7.woff') format('woff');
+        }
+        body {
+            margin: 0;
+            padding: 0;
+            background: #000;
+            color: #0f0;
+            font-family: 'Digital', 'Courier New', monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+            text-shadow: 0 0 10px #0f0, 0 0 20px #0f0;
+        }
+        #display {
+            font-size: 20vw;
+            margin-bottom: 30px;
+            letter-spacing: 5px;
+        }
+        .controls {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            width: 80%;
+            max-width: 400px;
+        }
+        button {
+            background: transparent;
+            border: 2px solid #0f0;
+            color: #0f0;
+            padding: 15px;
+            font-size: 1.5rem;
+            font-family: inherit;
+            cursor: pointer;
+            box-shadow: 0 0 5px #0f0;
+            text-transform: uppercase;
+        }
+        button:active {
+            background: #0f0;
+            color: #000;
+        }
+        #reset {
+            grid-column: span 2;
+        }
+    </style>
+</head>
+<body>
+    <div id="display">00:00:00</div>
+    <div class="controls">
+        <button id="startStop">Start</button>
+        <button id="lap">Lap</button>
+        <button id="reset">Reset</button>
+    </div>
+
+    <script>
+        let startTime;
+        let elapsedTime = 0;
+        let timerInterval;
+
+        const display = document.getElementById('display');
+        const startStopBtn = document.getElementById('startStop');
+        const resetBtn = document.getElementById('reset');
+
+        function timeToString(time) {
+            let diffInHrs = time / 3600000;
+            let hh = Math.floor(diffInHrs);
+
+            let diffInMin = (diffInHrs - hh) * 60;
+            let mm = Math.floor(diffInMin);
+
+            let diffInSec = (diffInMin - mm) * 60;
+            let ss = Math.floor(diffInSec);
+
+            let diffInMs = (diffInSec - ss) * 100;
+            let ms = Math.floor(diffInMs);
+
+            let formattedMM = mm.toString().padStart(2, "0");
+            let formattedSS = ss.toString().padStart(2, "0");
+            let formattedMS = ms.toString().padStart(2, "0");
+
+            return `${formattedMM}:${formattedSS}:${formattedMS}`;
+        }
+
+        function print(txt) {
+            display.innerHTML = txt;
+        }
+
+        function start() {
+            startTime = Date.now() - elapsedTime;
+            timerInterval = setInterval(function printTime() {
+                elapsedTime = Date.now() - startTime;
+                print(timeToString(elapsedTime));
+            }, 10);
+            showButton("STOP");
+        }
+
+        function stop() {
+            clearInterval(timerInterval);
+            showButton("START");
+        }
+
+        function reset() {
+            clearInterval(timerInterval);
+            print("00:00:00");
+            elapsedTime = 0;
+            showButton("START");
+        }
+
+        function showButton(buttonKey) {
+            startStopBtn.innerHTML = buttonKey;
+        }
+
+        startStopBtn.addEventListener("click", function() {
+            if (startStopBtn.innerHTML === "START") {
+                start();
+            } else {
+                stop();
+            }
+        });
+
+        resetBtn.addEventListener("click", reset);
+    </script>
+</body>
+</html>
