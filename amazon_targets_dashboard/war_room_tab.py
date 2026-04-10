@@ -3,6 +3,9 @@ import pandas as pd
 import datetime
 import sqlite3
 import os
+import plotly.express as px
+import plotly.graph_objects as go
+import numpy as np
 from amraam_engine import generate_amraam_alerts
 from sparrow_engine import generate_sparrow_alerts
 
@@ -37,6 +40,32 @@ def render_war_room_tab():
     trident_engaged = get_bot_meta("trident")
     sparrow_engaged = get_bot_meta("sparrow")
 
+    # ── Calculate Global CEO HUD Metrics ──────────────────────────────────
+    if df_merged is not None and not df_merged.empty:
+        # Clean columns if needed, though they should be clean from app.py
+        total_sales = pd.to_numeric(df_merged['30 Day Sales'].astype(str).str.replace('—', '0').str.replace('$', '').str.replace(',', ''), errors='coerce').fillna(0).sum()
+        total_ppc_sales = pd.to_numeric(df_merged.get('PPC SALES', pd.Series(dtype=float)).astype(str).str.replace('—', '0').str.replace('$', '').str.replace(',', ''), errors='coerce').fillna(0).sum()
+        total_organic_sales = total_sales - total_ppc_sales
+        
+        total_units_sold_30d = pd.to_numeric(df_merged.get('Units Sold 30 Days', pd.Series(dtype=float)).astype(str).str.replace('—', '0').str.replace(',', ''), errors='coerce').fillna(0).sum()
+        total_estimated_volume = pd.to_numeric(df_merged.get('Monthly Unit Volume', pd.Series(dtype=float)), errors='coerce').fillna(0).sum()
+        
+        retail_price = pd.to_numeric(df_merged.get('Retail Price', pd.Series(dtype=float)).astype(str).str.replace('—', '0').str.replace('$', '').str.replace(',', ''), errors='coerce').fillna(0)
+        monthly_vol = pd.to_numeric(df_merged.get('Monthly Unit Volume', pd.Series(dtype=float)), errors='coerce').fillna(0)
+        estimated_sales_next_30d = (monthly_vol * retail_price).sum()
+    else:
+        total_sales = total_organic_sales = total_units_sold_30d = total_estimated_volume = estimated_sales_next_30d = 0
+
+    st.markdown("### 👔 CEO STRATEGIC BRIEF")
+    hud1, hud2, hud3, hud4, hud5 = st.columns(5)
+    hud1.metric("Last 30-Day Sales", f"${total_sales:,.0f}")
+    hud2.metric("Est. Next 30-Day Sales", f"${estimated_sales_next_30d:,.0f}")
+    hud3.metric("Organic Sales (30D)", f"${total_organic_sales:,.0f}")
+    hud4.metric("Units Sold (30D)", f"{total_units_sold_30d:,.0f}")
+    hud5.metric("Est. Next 30D Units", f"{total_estimated_volume:,.0f}")
+    
+    st.markdown("---")
+
     # ── Load live prices for SPARROW correlation ───────────────────────────
     our_prices = {}
     try:
@@ -54,11 +83,41 @@ def render_war_room_tab():
     df_sparrow_alerts = generate_sparrow_alerts(df_merged, df_comp, our_prices)
     sparrow_count = len(df_sparrow_alerts) if not df_sparrow_alerts.empty else 0
 
-    # --- CEO STRATEGIC BRIEFING (Dynamic) ---
-    with st.container():
-        st.markdown("### 👔 CEO STRATEGIC BRIEF")
+    # ── Phase 2: Growth & Threat Data Engine ───────────────────────────────
+    if df_merged is not None and not df_merged.empty:
+        # Calculate Unified Threat Score per SKU
+        threat_counts = {}
         
-        # --- A-CLASS TRIAGE HIGHLIGHT ---
+        if alert_count > 0:
+            for sku in df_amraam_alerts['Our SKU']:
+                threat_counts[sku] = threat_counts.get(sku, 0) + 1
+                
+        if sparrow_count > 0:
+            for sku in df_sparrow_alerts['SKU']:
+                threat_counts[sku] = threat_counts.get(sku, 0) + 1
+                
+        df_merged['Threat Score'] = df_merged['SKU'].map(threat_counts).fillna(0).astype(int)
+        
+        # Calculate Velocity Momentum
+        # Clean sales unit columns
+        u7 = pd.to_numeric(df_merged.get('Units Sold 7 Days', pd.Series(dtype=float)).astype(str).str.replace('—', '0').str.replace(',', ''), errors='coerce').fillna(0)
+        u30 = pd.to_numeric(df_merged.get('Units Sold 30 Days', pd.Series(dtype=float)).astype(str).str.replace('—', '0').str.replace(',', ''), errors='coerce').fillna(0)
+        
+        daily_7 = u7 / 7.0
+        daily_30 = u30 / 30.0
+        
+        # Momentum = 7-Day Pace / 30-Day Pace
+        # Handle div by zero gracefully
+        def calc_momentum(d7, d30):
+            if d30 == 0:
+                return 1.0 if d7 == 0 else 2.0  # Cap extreme growth if no 30d baseline
+            return round(d7 / d30, 2)
+            
+        df_merged['Velocity Momentum'] = [calc_momentum(d7, d30) for d7, d30 in zip(daily_7, daily_30)]
+    # ───────────────────────────────────────────────────────────────────────
+
+    # --- A-CLASS TRIAGE HIGHLIGHT ---
+    with st.container():
         # Filter alerts to only show A-Class items
         a_class_alerts = pd.DataFrame()
         if not df_amraam_alerts.empty and df_merged is not None and not df_merged.empty:
@@ -96,43 +155,6 @@ def render_war_room_tab():
             st.markdown("---")
 
         
-        # ── Dynamic CEO Brief ──────────────────────────────────────────────
-        active_skus = len(df_merged) if df_merged is not None else 0
-        direct_rivals = len(df_comp[df_comp['priority'] == 'Direct Competitor'])
-        hp_rivals = len(df_comp[df_comp['priority'] == 'High Priority'])
-        total_bot_alerts = alert_count + sparrow_count
-
-        # Identify critical SPARROW flags
-        stockout_count = len(df_sparrow_alerts[df_sparrow_alerts['Alert'].str.contains("STOCKOUT", na=False)]) if sparrow_count > 0 else 0
-        shipment_count = len(df_sparrow_alerts[df_sparrow_alerts['Alert'].str.contains("SHIPMENT", na=False)]) if sparrow_count > 0 else 0
-
-        brief_lines = [f"Monitoring **{active_skus} active SKUs** across **{direct_rivals} direct** and **{hp_rivals} high-priority** competitors."]
-
-        if alert_count > 0:
-            brief_lines.append(f"🚀 AMRAAM: **{alert_count} market alerts** active — rival pricing pressure detected.")
-        else:
-            brief_lines.append("🚀 AMRAAM: Market is **stable**. No critical rival threats.")
-
-        if stockout_count > 0:
-            brief_lines.append(f"🐦 SPARROW: **{stockout_count} stockout imminent** — restock orders required immediately.")
-        elif shipment_count > 0:
-            brief_lines.append(f"🐦 SPARROW: **{shipment_count} SKU(s)** approaching lead-time threshold — initiate FBA shipments.")
-        elif sparrow_count > 0:
-            brief_lines.append(f"🐦 SPARROW: **{sparrow_count} inventory alerts** flagged for review.")
-        else:
-            brief_lines.append("🐦 SPARROW: Inventory posture **nominal**.")
-
-        brief_lines.append("🛡️ TRIDENT: Awaiting PPC data integration.")
-
-        st.info("  \n".join(brief_lines))
-
-        # ── KPI Strip ─────────────────────────────────────────────────────
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("ACTIVE SKUs", str(active_skus))
-        c2.metric("AMRAAM ALERTS", str(alert_count), delta="ACTIVE" if alert_count > 0 else "STABLE")
-        c3.metric("SPARROW ALERTS", str(sparrow_count), delta="ACTION NEEDED" if stockout_count > 0 else ("WATCH" if sparrow_count > 0 else "STABLE"))
-        c4.metric("TOTAL BOT SIGNALS", str(total_bot_alerts), delta="REVIEW" if total_bot_alerts > 0 else "CLEAR")
-
     st.markdown("---")
 
     # --- MAIN VIEW: BATTLE MAP & BOT METADATA ---
@@ -142,86 +164,181 @@ def render_war_room_tab():
         st.subheader("🗺️ LIVE BATTLE MAP (SKU STATUS)")
 
         if df_merged is not None:
-            # Build SPARROW signal index per SKU
-            sparrow_signal = {}
-            if sparrow_count > 0:
-                for _, sr in df_sparrow_alerts.iterrows():
-                    s = sr['SKU']
-                    existing = sparrow_signal.get(s, "")
-                    alert_str = sr['Alert']
-                    # Keep highest priority only
-                    priority_order = ["🚨", "📦", "💤", "📉", "🐌"]
-                    for p in priority_order:
-                        if p in alert_str:
-                            if p < existing[:2] if existing else True:
-                                sparrow_signal[s] = alert_str
-                            break
+            # ── Prepare Battle Map DataFrame ───────────────────────────────
+            bm = df_merged.copy()
+            for col in ['Total FBA', 'Monthly Unit Volume', '30 Day Sales', 'Retail Price', 'Target (3mo)']:
+                if col in bm.columns:
+                    bm[col] = pd.to_numeric(bm[col].astype(str).str.replace('—','0').str.replace('$','').str.replace(',',''), errors='coerce').fillna(0)
 
-            # Build AMRAAM signal index per SKU
-            amraam_signal = {}
-            if alert_count > 0:
-                for _, ar in df_amraam_alerts.iterrows():
-                    s = ar['Our SKU']
-                    if s not in amraam_signal:
-                        amraam_signal[s] = ar['Alert']
+            bm['Daily Vel'] = bm['Monthly Unit Volume'] / 31.0
+            bm['Days Supply'] = bm.apply(lambda r: round(r['Total FBA']/r['Daily Vel'], 1) if r['Daily Vel'] > 0 else (999.0 if r['Total FBA'] > 0 else 0.0), axis=1)
+            bm['Days Supply'] = pd.to_numeric(bm['Days Supply'], errors='coerce').fillna(0.0)
+            bm['Days Supply Capped'] = bm['Days Supply'].clip(upper=180)  # Cap for chart readability
+            bm['Revenue 30D'] = pd.to_numeric(bm['30 Day Sales'], errors='coerce').fillna(0)
+            bm['Momentum']    = bm['Velocity Momentum']
+            bm['Threats']     = bm['Threat Score'].astype(int)
+            bm['Group']       = pd.to_numeric(bm.get('Projection Grouping', pd.Series(dtype=float)), errors='coerce').fillna(0).astype(int)
+            bm['Group Label'] = bm['Group'].apply(lambda g: f"Group {g}" if g > 0 else "Ungrouped")
 
-            battle_df = df_merged[['SKU', 'Total FBA', 'Recommendation']].copy()
-            battle_df['Total FBA'] = pd.to_numeric(
-                battle_df['Total FBA'].astype(str).str.replace('—', '0'), errors='coerce'
-            ).fillna(0).astype(int)
+            # ABC Class for heat map
+            sales_sorted = bm[['SKU', 'Revenue 30D']].sort_values('Revenue 30D', ascending=False).copy()
+            total_rev = sales_sorted['Revenue 30D'].sum()
+            if total_rev > 0:
+                sales_sorted['cum_pct'] = sales_sorted['Revenue 30D'].cumsum() / total_rev
+                sales_sorted['ABC'] = sales_sorted['cum_pct'].apply(lambda p: 'A' if p <= 0.70 else ('B' if p <= 0.90 else 'C'))
+            else:
+                sales_sorted['ABC'] = 'C'
+            bm = bm.merge(sales_sorted[['SKU', 'ABC']], on='SKU', how='left')
 
-            def extract_status(rec):
-                if "REORDER" in rec:    return "🚨 REORDER"
-                if "EXCESS" in rec:     return "📉 EXCESS"
-                if "INACTIVE" in rec:   return "💤 INACTIVE"
-                if "DEAD STOCK" in rec: return "💀 DEAD STOCK"
-                return "✅ ACTIVE"
+            # Hover label
+            bm['Label'] = bm.apply(lambda r: (
+                f"<b>{r['SKU']}</b><br>"
+                f"Revenue: ${r['Revenue 30D']:,.0f}<br>"
+                f"Days Supply: {r['Days Supply']:.0f}d<br>"
+                f"Momentum: {r['Momentum']:.2f}x<br>"
+                f"Threats: {r['Threats']}<br>"
+                f"ABC: {r['ABC']}"
+            ), axis=1)
 
-            battle_df['Inv Status']    = battle_df['Recommendation'].apply(extract_status)
-            battle_df['SPARROW']       = battle_df['SKU'].map(sparrow_signal).fillna("—")
-            battle_df['AMRAAM']        = battle_df['SKU'].map(amraam_signal).fillna("—")
-            battle_df = battle_df.sort_values(by='Total FBA', ascending=True)
+            # Momentum zone classification
+            def zone_label(row):
+                hi_mom = row['Momentum'] >= 1.0
+                hi_dos = row['Days Supply Capped'] >= 45
+                if hi_mom and not hi_dos:  return "🔥 Scale (High Growth, Low Stock)"
+                if hi_mom and hi_dos:      return "🚀 Surge (High Growth, High Stock)"
+                if not hi_mom and hi_dos:  return "🐌 Liquidate (Low Growth, High Stock)"
+                return "⚠️ Watch (Low Growth, Low Stock)"
 
-            def style_inv(val):
-                if "REORDER"    in val: return "background-color:rgba(239,68,68,0.2);color:#ef4444;font-weight:bold;"
-                if "EXCESS"     in val: return "background-color:rgba(245,158,11,0.2);color:#d97706;font-weight:bold;"
-                if "DEAD"       in val: return "background-color:rgba(100,116,139,0.2);color:#64748b;font-weight:bold;"
-                if "INACTIVE"   in val: return "background-color:rgba(100,116,139,0.15);color:#94a3b8;"
-                if "ACTIVE"     in val: return "background-color:rgba(5,150,105,0.15);color:#059669;font-weight:bold;"
-                return ""
+            bm['Zone'] = bm.apply(zone_label, axis=1)
 
-            def style_sparrow_col(val):
-                v = str(val)
-                if "🚨" in v: return "color:#e74c3c;font-weight:bold;"
-                if "📦" in v: return "color:#f39c12;font-weight:bold;"
-                if "💤" in v: return "color:#64748b;"
-                if "📉" in v: return "color:#d97706;"
-                if "🐌" in v: return "color:#7c3aed;"
-                return "color:#94a3b8;"
+            zone_colors = {
+                "🔥 Scale (High Growth, Low Stock)":   "#f97316",
+                "🚀 Surge (High Growth, High Stock)":  "#10b981",
+                "🐌 Liquidate (Low Growth, High Stock)":"#7c3aed",
+                "⚠️ Watch (Low Growth, Low Stock)":    "#e74c3c",
+            }
 
-            def style_amraam_col(val):
-                v = str(val)
-                if "🔴" in v: return "color:#e74c3c;font-weight:bold;"
-                if "⚠️" in v: return "color:#f39c12;font-weight:bold;"
-                if "🟢" in v: return "color:#059669;"
-                return "color:#94a3b8;"
+            tab_quad, tab_heat = st.tabs(["🎯 Strategic Quadrants", "🌡️ Category Heat Map"])
 
-            st.dataframe(
-                battle_df[['SKU', 'Total FBA', 'Inv Status', 'SPARROW', 'AMRAAM']]
-                    .style
-                    .map(style_inv,         subset=['Inv Status'])
-                    .map(style_sparrow_col, subset=['SPARROW'])
-                    .map(style_amraam_col,  subset=['AMRAAM']),
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "SKU":        st.column_config.TextColumn("SKU",        width="small"),
-                    "Total FBA":  st.column_config.NumberColumn("FBA Stock", format="%d"),
-                    "Inv Status": st.column_config.TextColumn("Inv Status", width="medium"),
-                    "SPARROW":    st.column_config.TextColumn("🐦 SPARROW", width="medium"),
-                    "AMRAAM":     st.column_config.TextColumn("🚀 AMRAAM",  width="medium"),
-                }
-            )
+            # ── TAB 1: STRATEGIC QUADRANTS ──────────────────────────────
+            with tab_quad:
+                st.caption("Bubble size = 30-Day Revenue  |  X = Days of Supply  |  Y = Velocity Momentum  |  Color = Strategic Zone")
+
+                bubble_df = bm[bm['Revenue 30D'] > 0].copy()
+                bubble_df['Bubble Size'] = np.sqrt(bubble_df['Revenue 30D']).clip(lower=8)
+
+                fig_quad = px.scatter(
+                    bubble_df,
+                    x='Days Supply Capped',
+                    y='Momentum',
+                    size='Bubble Size',
+                    color='Zone',
+                    color_discrete_map=zone_colors,
+                    hover_name='SKU',
+                    custom_data=['Label'],
+                    title="Strategic Quadrant Map",
+                    labels={'Days Supply Capped': 'Days of Supply', 'Momentum': 'Velocity Momentum (7D/30D)'},
+                    size_max=45,
+                    height=550,
+                )
+
+                fig_quad.update_traces(
+                    hovertemplate="%{customdata[0]}<extra></extra>",
+                    marker=dict(opacity=0.82, line=dict(width=1, color='rgba(0,0,0,0.2)'))
+                )
+
+                # Crosshair reference lines
+                fig_quad.add_vline(x=45,  line_dash="dash", line_color="rgba(100,116,139,0.5)",
+                                   annotation_text="45d Threshold", annotation_position="top right")
+                fig_quad.add_hline(y=1.0, line_dash="dash", line_color="rgba(100,116,139,0.5)",
+                                   annotation_text="Stable Momentum", annotation_position="top left")
+
+                # Zone annotations
+                fig_quad.add_annotation(x=15,  y=1.7,  text="🔥 Scale Now",    showarrow=False, font=dict(size=11, color="#f97316"), opacity=0.7)
+                fig_quad.add_annotation(x=120, y=1.7,  text="🚀 Surge Zone",   showarrow=False, font=dict(size=11, color="#10b981"), opacity=0.7)
+                fig_quad.add_annotation(x=120, y=0.3,  text="🐌 Liquidate",    showarrow=False, font=dict(size=11, color="#7c3aed"), opacity=0.7)
+                fig_quad.add_annotation(x=15,  y=0.3,  text="⚠️ Watch",        showarrow=False, font=dict(size=11, color="#e74c3c"), opacity=0.7)
+
+                fig_quad.update_layout(
+                    paper_bgcolor='rgba(0,0,0,0)',
+                    plot_bgcolor='rgba(15,23,42,0.03)',
+                    legend=dict(orientation="h", yanchor="bottom", y=-0.25, xanchor="center", x=0.5),
+                    margin=dict(t=50, b=80, l=60, r=40),
+                    font=dict(family="Inter, sans-serif"),
+                )
+                st.plotly_chart(fig_quad, use_container_width=True)
+
+            # ── TAB 2: CATEGORY HEAT MAP ─────────────────────────────────
+            with tab_heat:
+                st.caption("Cell value = Est. Next 30-Day Revenue  |  Cell color = Unified Threat Score (Green=0, Yellow=1-2, Red=3+)")
+
+                # Aggregate by Group x ABC
+                heat_df = bm.groupby(['Group Label', 'ABC']).agg(
+                    Est_Rev=('Revenue 30D', 'sum'),
+                    Threats=('Threats', 'sum'),
+                    SKU_Count=('SKU', 'count')
+                ).reset_index()
+
+                # Pivot for heatmap matrix
+                heat_pivot_rev     = heat_df.pivot(index='Group Label', columns='ABC', values='Est_Rev').fillna(0)
+                heat_pivot_threats = heat_df.pivot(index='Group Label', columns='ABC', values='Threats').fillna(0)
+                heat_pivot_count   = heat_df.pivot(index='Group Label', columns='ABC', values='SKU_Count').fillna(0)
+
+                # Ensure ABC columns are in correct order
+                for p in [heat_pivot_rev, heat_pivot_threats, heat_pivot_count]:
+                    for col in ['A', 'B', 'C']:
+                        if col not in p.columns:
+                            p[col] = 0
+                    p.sort_index(axis=1, inplace=True)
+
+                # Sort rows by total revenue descending
+                row_order = heat_pivot_rev.sum(axis=1).sort_values(ascending=False).index.tolist()
+                heat_pivot_rev     = heat_pivot_rev.loc[row_order]
+                heat_pivot_threats = heat_pivot_threats.loc[row_order]
+                heat_pivot_count   = heat_pivot_count.loc[row_order]
+
+                # Build text labels: revenue + threat count
+                text_matrix = []
+                for idx in heat_pivot_rev.index:
+                    row_text = []
+                    for col in ['A', 'B', 'C']:
+                        rev = heat_pivot_rev.loc[idx, col]
+                        threats = int(heat_pivot_threats.loc[idx, col])
+                        count = int(heat_pivot_count.loc[idx, col])
+                        rev_str = f"${rev/1000:.1f}k" if rev >= 1000 else f"${rev:.0f}"
+                        threat_str = f"🔴{threats}" if threats >= 3 else (f"⚠️{threats}" if threats > 0 else "✅")
+                        row_text.append(f"{rev_str}<br>{threat_str}<br>({count} SKUs)")
+                    text_matrix.append(row_text)
+
+                fig_heat = go.Figure(data=go.Heatmap(
+                    z=heat_pivot_threats.values,
+                    x=['A-Class', 'B-Class', 'C-Class'],
+                    y=heat_pivot_rev.index.tolist(),
+                    text=text_matrix,
+                    texttemplate="%{text}",
+                    textfont=dict(size=11),
+                    colorscale=[
+                        [0.0,  "#d1fae5"],   # 0 threats — clean green
+                        [0.15, "#fef3c7"],   # 1-2 threats — amber
+                        [0.4,  "#fde68a"],
+                        [0.7,  "#fca5a5"],   # 3+ threats — red
+                        [1.0,  "#991b1b"],
+                    ],
+                    showscale=False,
+                    hovertemplate="<b>%{y} × %{x}</b><br>Threats: %{z}<extra></extra>",
+                ))
+
+                fig_heat.update_layout(
+                    title="Portfolio Heat Map: Category × ABC Class",
+                    height=max(400, len(row_order) * 52),
+                    paper_bgcolor='rgba(0,0,0,0)',
+                    plot_bgcolor='rgba(0,0,0,0)',
+                    margin=dict(t=50, b=40, l=120, r=40),
+                    font=dict(family="Inter, sans-serif"),
+                    xaxis=dict(side='top'),
+                )
+                st.plotly_chart(fig_heat, use_container_width=True)
+
         else:
             st.warning("No live data loaded. Run a sync in the 360-View Dashboard.")
 
