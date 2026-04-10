@@ -1,7 +1,99 @@
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.express as px
 import io
+import sqlite3
+import os
+
+DB_PATH = "data/overrides.db"
+
+MONTH_ORDER = ["January", "February", "March", "April", "May", "June",
+               "July", "August", "September", "October", "November", "December"]
+
+TREND_LINE_ITEMS = [
+    # Revenue
+    "Order Sales FBA",
+    "Order Sales FBM",
+    "Refunds FBA",
+    "Refunds FBM",
+    "FBA Inventory Reimbursement - Customer Return",
+    "FBA Inventory Reimbursement - Damaged:Warehouse",
+    "FBA Inventory Reimbursement - Lost:Warehouse",
+    "FBA Inventory Reimbursement - Fee Correction",
+    "General Adjustments",
+    "FBA Liquidation Proceeds",
+    "Shipping Credits",
+    "Promotional Rebates",
+    "SAFE-T Reimbursement",
+    # Fees
+    "FBA Selling Fees",
+    "Seller Fulfilled Selling Fees",
+    "Selling Fee Refunds",
+    "FBA Transaction Fee",
+    "FBA Transaction Fee Refunds",
+    "Other Transaction Fees",
+    "FBA Inventory Storage Fee",
+    "FBA Long-Term Storage Fee",
+    "FBA Amazon-Partnered Carrier Shipment Fee",
+    "FBA Removal Order: Return Fee",
+    "FBA Removal Order: Disposal Fee",
+    "Cost of Advertising",
+    "Service Fees",
+    "Adjustments",
+    "Liquidation Fees",
+    # Tax
+    "Product, Shipping and gift wrap taxes collected",
+    "Product, Shipping and gift wrap taxes refunded",
+    "Amazon Obligated Tax Withheld",
+    # Calculated
+    "_Gross Income",
+    "_Total Cost",
+    "_Amazon EBIT",
+    "_Amazon Net Income",
+    "_Operating Margin %",
+    "_Amazon Take Rate %",
+]
+
+def init_monthly_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS monthly_financials (
+            month_year TEXT,
+            line_item  TEXT,
+            value      REAL,
+            PRIMARY KEY (month_year, line_item)
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+def save_month_to_db(month_year: str, fin: dict, calc: dict):
+    conn = sqlite3.connect(DB_PATH)
+    all_data = {**fin, **calc}
+    for k, v in all_data.items():
+        if isinstance(v, (int, float)):
+            conn.execute(
+                "INSERT OR REPLACE INTO monthly_financials (month_year, line_item, value) VALUES (?, ?, ?)",
+                (month_year, k, float(v))
+            )
+    conn.commit()
+    conn.close()
+
+def load_all_months() -> pd.DataFrame:
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        df = pd.read_sql_query("SELECT * FROM monthly_financials", conn)
+    except Exception:
+        df = pd.DataFrame(columns=["month_year", "line_item", "value"])
+    conn.close()
+    return df
+
+def delete_month(month_year: str):
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("DELETE FROM monthly_financials WHERE month_year = ?", (month_year,))
+    conn.commit()
+    conn.close()
 
 def process_transaction_csv(file):
     try:
@@ -126,17 +218,35 @@ def render_profit_tab():
     st.markdown("### 💰 SideWinder Profitability Ledger")
     st.caption("Upload your Date Range Transaction Report to generate a high-precision P&L.")
 
-    # State initialization
-    if "fin_data" not in st.session_state:
-        st.session_state.fin_data = None
+    init_monthly_db()
 
-    col_upload, col_action = st.columns([3, 1])
-    with col_upload:
-        uploaded_file = st.file_uploader("Drop Date Range Transaction Report (CSV)", type=['csv'])
-    with col_action:
-        st.write("")
-        st.write("")
-        if st.button("🔄 Generate Ledger", use_container_width=True, type="primary"):
+    tab_ledger, tab_trend = st.tabs(["📄 Ledger Importer", "📈 Monthly Trends"])
+
+    # ═══════════════════════════════════════════════════════════════════
+    # TAB 1: LEDGER IMPORTER
+    # ═══════════════════════════════════════════════════════════════════
+    with tab_ledger:
+
+        # State initialization — session state persists across tab switches
+        if "fin_data" not in st.session_state:
+            st.session_state.fin_data = None
+
+        # Upload row
+        col_upload, col_month, col_action = st.columns([3, 1, 1])
+        with col_upload:
+            uploaded_file = st.file_uploader("Drop Date Range Transaction Report (CSV)", type=['csv'])
+        with col_month:
+            year_opts = [str(y) for y in range(2023, 2028)]
+            sel_month = st.selectbox("Month", MONTH_ORDER, index=MONTH_ORDER.index("April"))
+            sel_year  = st.selectbox("Year",  year_opts,  index=year_opts.index("2026"))
+            month_year_key = f"{sel_month} {sel_year}"
+        with col_action:
+            st.write("")
+            st.write("")
+            parse_btn = st.button("🔄 Generate Ledger", use_container_width=True, type="primary")
+            save_btn  = st.button("💾 Save to Database", use_container_width=True)
+
+        if parse_btn:
             if uploaded_file is not None:
                 with st.spinner("Processing transaction ledger..."):
                     fin_data, err = process_transaction_csv(uploaded_file)
@@ -144,15 +254,17 @@ def render_profit_tab():
                         st.error(f"Error parsing file: {err}")
                     else:
                         st.session_state.fin_data = fin_data
-                        st.success("Ledger generated successfully.")
+                        st.session_state.fin_month_key = month_year_key
+                        st.success(f"Ledger generated for **{month_year_key}**.")
             else:
                 st.warning("Please upload a CSV file first.")
 
-    st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("<br>", unsafe_allow_html=True)
 
     if st.session_state.fin_data:
         fin = st.session_state.fin_data
-        
+        current_key = st.session_state.get("fin_month_key", "Unknown Month")
+
         # Calculate Subtotals
         refunds_total = fin['Refunds FBA'] + fin['Refunds FBM']
         fba_inv_credit_total = (fin['FBA Inventory Reimbursement - Customer Return'] + 
@@ -191,8 +303,25 @@ def render_profit_tab():
                      fin['Amazon Obligated Tax Withheld'])
                      
         net_income = ebit + total_tax
-        
-        op_margin = (net_income / gross_income * 100) if gross_income > 0 else 0
+        op_margin  = (net_income / gross_income * 100) if gross_income > 0 else 0
+        take_rate  = (abs(total_cost) / gross_income * 100) if gross_income > 0 else 0
+
+        # ── Save-to-DB handler ────────────────────────────────────────────
+        calc_summary = {
+            "_Gross Income":        gross_income,
+            "_Total Cost":          total_cost,
+            "_Amazon EBIT":         ebit,
+            "_Amazon Net Income":   net_income,
+            "_Operating Margin %":  op_margin,
+            "_Amazon Take Rate %":  take_rate,
+        }
+
+        if save_btn:
+            save_month_to_db(current_key, fin, calc_summary)
+            st.success(f"✅ **{current_key}** saved to the Monthly Trend database!")
+
+        # Show badge for current loaded month
+        st.info(f"📄 Viewing Ledger: **{current_key}**")
 
         # High-level KPIs
         k1, k2, k3, k4 = st.columns(4)
@@ -438,5 +567,155 @@ def render_profit_tab():
                 st.write("No transfers recorded in this period.")
 
     else:
-        st.info("Upload a Date Range Transaction Report and click Generate Ledger to populate the data.")
+        with tab_ledger:
+            st.info("Upload a Date Range Transaction Report and click **Generate Ledger** to populate the data.")
+
+    # ═══════════════════════════════════════════════════════════════════
+    # TAB 2: MONTHLY TRENDS
+    # ═══════════════════════════════════════════════════════════════════
+    with tab_trend:
+        st.markdown("#### 📈 Monthly Financial Trends")
+        st.caption("Each column = one month. Upload and save multiple reports to build the picture.")
+
+        df_all = load_all_months()
+
+        if df_all.empty:
+            st.info("No months saved yet. Upload a report in the **Ledger Importer** tab and click **Save to Database**.")
+        else:
+            # Sort months by calendar order
+            def month_sort_key(my_str):
+                parts = my_str.split(" ")
+                month = parts[0] if parts else ""
+                year  = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 9999
+                return (year, MONTH_ORDER.index(month) if month in MONTH_ORDER else 99)
+
+            months_available = sorted(df_all['month_year'].unique().tolist(), key=month_sort_key)
+
+            # ── Delete a month ─────────────────────────────────────────────
+            with st.expander("🗑️ Manage Saved Months"):
+                del_col, _ = st.columns([1, 2])
+                del_month = del_col.selectbox("Select month to delete", months_available, key="del_month_sel")
+                if st.button("Delete Month", type="secondary"):
+                    delete_month(del_month)
+                    st.success(f"Deleted **{del_month}** from the database.")
+                    st.rerun()
+
+            # ── Pivot: rows = line items, columns = months ─────────────────
+            pivot = df_all.pivot(index='line_item', columns='month_year', values='value').reindex(columns=months_available)
+            pivot = pivot.fillna(0)
+
+            # ── Key Summary Strip ──────────────────────────────────────────
+            st.markdown("##### 📊 Key Metric Snapshot")
+            kpi_items = ["_Gross Income", "_Total Cost", "_Amazon EBIT", "_Amazon Net Income", "_Operating Margin %", "_Amazon Take Rate %"]
+            kpi_labels = ["Gross Income", "Total Cost", "Amazon EBIT", "Net Income", "Op. Margin %", "Take Rate %"]
+
+            if len(months_available) >= 2:
+                latest = months_available[-1]
+                prev   = months_available[-2]
+                cols   = st.columns(len(kpi_items))
+                for i, (key, label) in enumerate(zip(kpi_items, kpi_labels)):
+                    if key in pivot.index:
+                        val_now  = pivot.loc[key, latest]  if latest in pivot.columns else 0
+                        val_prev = pivot.loc[key, prev]    if prev   in pivot.columns else 0
+                        delta    = val_now - val_prev
+                        is_pct   = "%" in key
+                        fmt_val  = f"{val_now:.1f}%" if is_pct else f"${val_now:,.0f}"
+                        fmt_dlt  = f"{delta:+.1f}%" if is_pct else f"${delta:+,.0f}"
+                        cols[i].metric(label, fmt_val, fmt_dlt)
+            else:
+                latest = months_available[-1]
+                cols   = st.columns(len(kpi_items))
+                for i, (key, label) in enumerate(zip(kpi_items, kpi_labels)):
+                    if key in pivot.index:
+                        val_now = pivot.loc[key, latest] if latest in pivot.columns else 0
+                        is_pct  = "%" in key
+                        fmt_val = f"{val_now:.1f}%" if is_pct else f"${val_now:,.0f}"
+                        cols[i].metric(label, fmt_val)
+
+            st.markdown("---")
+
+            # ── Trend Charts ──────────────────────────────────────────────
+            st.markdown("##### 📉 Trend Charts")
+            chart_col1, chart_col2 = st.columns(2)
+
+            chart_keys = [("_Gross Income", "Gross Income"), ("_Amazon EBIT", "Amazon EBIT"),
+                          ("_Operating Margin %", "Operating Margin %"), ("_Amazon Take Rate %", "Amazon Take Rate %")]
+
+            for idx, (key, label) in enumerate(chart_keys):
+                col = chart_col1 if idx % 2 == 0 else chart_col2
+                if key in pivot.index:
+                    chart_df = pd.DataFrame({
+                        "Month": months_available,
+                        label: [pivot.loc[key, m] if m in pivot.columns else 0 for m in months_available]
+                    })
+                    is_pct = "%" in key
+                    fig = px.bar(chart_df, x="Month", y=label,
+                                 text=[f"{v:.1f}%" if is_pct else f"${v:,.0f}" for v in chart_df[label]],
+                                 color=label,
+                                 color_continuous_scale=["#e74c3c", "#f59e0b", "#10b981"],
+                                 title=label)
+                    fig.update_traces(textposition='outside', marker_line_width=0)
+                    fig.update_layout(
+                        height=280, margin=dict(t=40, b=10, l=10, r=10),
+                        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                        showlegend=False, coloraxis_showscale=False,
+                        xaxis=dict(showgrid=False), yaxis=dict(showgrid=True, gridcolor="rgba(128,128,128,0.1)")
+                    )
+                    col.plotly_chart(fig, use_container_width=True)
+
+            st.markdown("---")
+
+            # ── Full Line Item Matrix ──────────────────────────────────────
+            st.markdown("##### 📋 Full Line Item Matrix")
+
+            # Separate calculated rows from raw rows
+            calc_rows = [r for r in TREND_LINE_ITEMS if r.startswith("_") and r in pivot.index]
+            raw_rows  = [r for r in TREND_LINE_ITEMS if not r.startswith("_") and r in pivot.index]
+
+            def render_trend_table(rows, label):
+                if not rows:
+                    return
+                st.markdown(f"**{label}**")
+                sub = pivot.loc[rows].copy()
+                sub.index = [r.lstrip("_") for r in sub.index]
+
+                # Add MoM delta column if 2+ months
+                display_df = sub.copy()
+                if len(months_available) >= 2:
+                    latest_m = months_available[-1]
+                    prev_m   = months_available[-2]
+                    if latest_m in display_df.columns and prev_m in display_df.columns:
+                        display_df["MoM Δ"] = display_df[latest_m] - display_df[prev_m]
+
+                def style_trend(val):
+                    try:
+                        v = float(val)
+                        if v > 0:  return "color: #10b981; font-weight: bold;"
+                        if v < 0:  return "color: #e74c3c; font-weight: bold;"
+                    except:
+                        pass
+                    return ""
+
+                def fmt(v):
+                    try:
+                        f = float(v)
+                        return f"${f:,.2f}" if abs(f) >= 0.01 else "—"
+                    except:
+                        return str(v)
+
+                # Format all values as $ strings for display
+                fmted = display_df.applymap(fmt)
+
+                style_cols = ["MoM Δ"] if "MoM Δ" in fmted.columns else []
+                styled = fmted.style.applymap(style_trend, subset=style_cols) if style_cols else fmted.style
+
+                col_cfg = {}
+                for col_name in fmted.columns:
+                    col_cfg[col_name] = st.column_config.TextColumn(col_name, width="small")
+                col_cfg["MoM Δ"] = st.column_config.TextColumn("MoM Δ", width="small") if "MoM Δ" in fmted.columns else None
+
+                st.dataframe(styled, use_container_width=True, height=min(50 + len(rows)*36, 600), column_config={k: v for k, v in col_cfg.items() if v})
+
+            render_trend_table(calc_rows, "🔑 Key Financial Summary")
+            render_trend_table(raw_rows,  "📂 Full Line Items")
 
