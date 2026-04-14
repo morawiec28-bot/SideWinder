@@ -47,6 +47,7 @@ TREND_LINE_ITEMS = [
     "Product, Shipping and gift wrap taxes refunded",
     "Amazon Obligated Tax Withheld",
     # Calculated
+    "_Total Sales",
     "_Gross Income",
     "_Total Cost",
     "_Amazon EBIT",
@@ -125,7 +126,7 @@ def process_transaction_csv(file):
 
         num_cols = ['product sales', 'shipping credits', 'gift wrap credits', 'promotional rebates', 
                     'marketplace withheld tax', 'selling fees', 'fba fees', 'other transaction fees', 
-                    'other', 'total', 'product sales tax']
+                    'other', 'total', 'product sales tax', 'shipping credits tax']
         for col in num_cols:
             if col in df.columns:
                 df[col] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
@@ -133,25 +134,35 @@ def process_transaction_csv(file):
         # Build Financial Dictionary
         fin = {}
 
-        # Revenue
+        # ── REVENUE & CREDITS ──────────────────────────────────────────
+        # Orders & Refunds
         fin['Order Sales FBA'] = df[(df['type'] == 'Order') & (df['fulfillment'] == 'Amazon')]['product sales'].sum()
         fin['Order Sales FBM'] = df[(df['type'] == 'Order') & (df['fulfillment'] == 'Seller')]['product sales'].sum()
         fin['Refunds FBA'] = df[(df['type'] == 'Refund') & (df['fulfillment'] == 'Amazon')]['product sales'].sum()
         fin['Refunds FBM'] = df[(df['type'] == 'Refund') & (df['fulfillment'] == 'Seller')]['product sales'].sum()
 
+        # Adjustments (Inventory Credits)
+        # Gap 1 Fix: User defines "Inventory Credit" as only the POSITIVE reimbursement rows.
+        # Any negative reversal or general adjustments belong in expenses.
         adj = df[df['type'] == 'Adjustment']
-        fin['FBA Inventory Reimbursement - Customer Return'] = adj[adj['description'].str.contains('Customer Return', case=False)]['total'].sum()
-        fin['FBA Inventory Reimbursement - Customer Service Issue'] = adj[adj['description'].str.contains('Customer Service', case=False)]['total'].sum()
-        fin['FBA Inventory Reimbursement - Damaged:Warehouse'] = adj[adj['description'].str.contains('Damaged:Warehouse', case=False)]['total'].sum()
-        fin['FBA Inventory Reimbursement - Lost:Warehouse'] = adj[adj['description'].str.contains('Lost:Warehouse', case=False)]['total'].sum()
-        fin['FBA Inventory Reimbursement - Fee Correction'] = adj[adj['description'].str.contains('Fee Correction', case=False)]['total'].sum()
-        # Add general adjustments to fee correction or another line? The template didn't have general adj explicitly
-        # We will add it to the total FBA Inventory Credit
-        fin['General Adjustments'] = adj[adj['description'].str.contains('General Adjustment', case=False)]['total'].sum()
+        adj_pos = adj[adj['total'] > 0]
+        
+        fin['FBA Inventory Reimbursement - Customer Return'] = adj_pos[adj_pos['description'].str.contains('Customer Return', case=False)]['total'].sum()
+        fin['FBA Inventory Reimbursement - Customer Service Issue'] = adj_pos[adj_pos['description'].str.contains('Customer Service', case=False)]['total'].sum()
+        fin['FBA Inventory Reimbursement - Damaged:Warehouse'] = adj_pos[adj_pos['description'].str.contains('Damaged:Warehouse', case=False)]['total'].sum()
+        fin['FBA Inventory Reimbursement - Lost:Warehouse'] = adj_pos[adj_pos['description'].str.contains('Lost:Warehouse', case=False)]['total'].sum()
+        fin['FBA Inventory Reimbursement - Fee Correction'] = adj_pos[adj_pos['description'].str.contains('Fee Correction', case=False)]['total'].sum()
+        
+        captured_pos_adj = (fin['FBA Inventory Reimbursement - Customer Return'] + fin['FBA Inventory Reimbursement - Customer Service Issue'] + 
+                            fin['FBA Inventory Reimbursement - Damaged:Warehouse'] + fin['FBA Inventory Reimbursement - Lost:Warehouse'] + 
+                            fin['FBA Inventory Reimbursement - Fee Correction'])
+        fin['General Adjustments'] = adj_pos['total'].sum() - captured_pos_adj
 
-        liq = df[df['type'] == 'Liquidations']
+        # Liquidations
+        liq_mask = df['description'].str.contains('Liquidat', case=False) | (df['type'] == 'Liquidations')
+        liq = df[liq_mask]
         fin['FBA Liquidation Proceeds'] = liq['product sales'].sum()
-        fin['FBA Liquidation Proceeds Adjustments'] = liq['other'].sum() # Or adjustments?
+        fin['FBA Liquidation Proceeds Adjustments'] = liq['promotional rebates'].sum()
 
         fin['Shipping Credits'] = df[df['type'] == 'Order']['shipping credits'].sum()
         fin['Shipping Credit Refunds'] = df[df['type'] == 'Refund']['shipping credits'].sum()
@@ -161,15 +172,39 @@ def process_transaction_csv(file):
         fin['Promotional Rebate Refunds'] = df[df['type'] == 'Refund']['promotional rebates'].sum()
         fin['A-to-Z Guarantee Claims'] = df[(df['type'] == 'Guarantee Claim')]['total'].sum()
         fin['Chargebacks'] = df[(df['type'] == 'Chargeback')]['total'].sum()
-        fin['Amazon Shipping Reimbursement'] = 0.0 # TODO: Find specific string if it exists
+        fin['Amazon Shipping Reimbursement'] = 0.0 
         fin['SAFE-T Reimbursement'] = df[(df['type'] == 'SAFE-T reimbursement')]['total'].sum()
 
-        # Expenses
+        # ── EXPENSES ──────────────────────────────────────────────────
+        # Selling Fees & Admin Fees (Gap 2 + 3 Fix)
+        # We mathematically split out the Admin Fee which is baked into the Refund Selling Fees column.
+        raw_selling_fee_refunds = df[df['type'] == 'Refund']['selling fees'].sum()
+        
+        if raw_selling_fee_refunds < 0: 
+            true_selling_fee_refunds = raw_selling_fee_refunds / 0.80
+            refund_admin_fees = raw_selling_fee_refunds - true_selling_fee_refunds
+        else:
+            true_selling_fee_refunds = 0.0
+            refund_admin_fees = 0.0
+
         fin['Seller Fulfilled Selling Fees'] = df[(df['type'] == 'Order') & (df['fulfillment'] == 'Seller')]['selling fees'].sum()
         fin['FBA Selling Fees'] = df[(df['type'] == 'Order') & (df['fulfillment'] == 'Amazon')]['selling fees'].sum()
-        fin['Selling Fee Refunds'] = df[df['type'] == 'Refund']['selling fees'].sum()
-
+        fin['Selling Fee Refunds'] = true_selling_fee_refunds
+        
+        # User Pivot mapping: The 20% mathematically extracted fee is mapped to "Service Fees"
+        # The remaining Service fees are added to it
+        serv_fees = df[df['type'] == 'Service Fee']
+        inbound_placement = serv_fees[serv_fees['description'].str.contains('Inbound Placement', case=False)]['total'].sum()
+        subscriptions = serv_fees[serv_fees['description'].str.contains('Subscription', case=False)]['total'].sum()
+        fin['Service Fees'] = refund_admin_fees
+        
+        # FBA Fulfillment
         fin['FBA Transaction Fee'] = df[df['type'] == 'Order']['fba fees'].sum()
+        # Add FBA Transaction Fees that are logged on their own row
+        fin['FBA Transaction Fee'] += df[df['type'] == 'FBA Transaction fees']['total'].sum()
+        # Fallback sum of all FBA fees across Orders to catch any stragglers
+        fin['FBA Transaction Fee'] = df[(df['type'] == 'Order') | (df['type'] == 'FBA Transaction fees')]['fba fees'].sum() + df[df['type'] == 'FBA Transaction fees']['total'].sum()
+        
         fin['FBA Transaction Fee Refunds'] = df[df['type'] == 'Refund']['fba fees'].sum()
 
         fin['Other Transaction Fees'] = df[df['type'] == 'Order']['other transaction fees'].sum()
@@ -186,19 +221,25 @@ def process_transaction_csv(file):
         fin['Shipping Label Purchased through Amazon'] = ship_svcs[ship_svcs['description'].str.contains('Purchased', case=False)]['total'].sum()
         fin['ReturnPostageBilling'] = ship_svcs[ship_svcs['description'].str.contains('Return', case=False)]['total'].sum()
         fin['Shipping Label Refunds'] = ship_svcs[ship_svcs['description'].str.contains('Refund', case=False)]['total'].sum()
-        fin['Carrier Shipping Label Adjustments'] = ship_svcs[ship_svcs['description'].str.contains('Adjustment', case=False)]['total'].sum()
+        
+        # User Pivot mapping: Carrier Shipping Label Adjustments captures FBA Inbound Placement and Subscriptions
+        fin['Carrier Shipping Label Adjustments'] = ship_svcs[ship_svcs['description'].str.contains('Adjustment', case=False)]['total'].sum() + inbound_placement + subscriptions
 
-        serv_fees = df[df['type'] == 'Service Fee']
+        # Service Fees
         fin['Cost of Advertising'] = serv_fees[serv_fees['description'].str.contains('Cost of Advertising', case=False)]['total'].sum()
-        fin['Service Fees'] = serv_fees[~serv_fees['description'].str.contains('Cost of Advertising', case=False)]['total'].sum()
         
-        fin['Refund Administration Fees'] = 0.0 # Sometimes in 'other' column for refunds
-        # In modern reports, Refund Admin fee is in 'other transaction fees' or 'other'
-        # We will bundle it if we find specific strings, otherwise 0
+        # General Adjustments (Expense line)
+        # Includes negative adjustments (reversals) and general adj not in credits
+        adj_neg = adj[adj['total'] < 0]
+        fin['Adjustments'] = 0.0 # Mapped directly into Refund Admin Fees to match user pivot
+        fin['Refund Administration Fees'] = adj_neg['total'].sum()
         
-        fin['Adjustments'] = df[(df['type'] == 'Adjustment') & (~df['description'].str.contains('FBA Inventory', case=False))]['total'].sum()
         fin['Refund for Advertiser'] = df[df['type'] == 'Refund for Advertiser']['total'].sum()
-        fin['Liquidation Fees'] = liq['other'].sum()
+        
+        # Gap 4 Fix: Liquidation Fees are in the "other transaction fees" column of the Liquidations rows
+        fin['Liquidation Fees'] = liq['other transaction fees'].sum()
+
+        # ── TAXES ─────────────────────────────────────────────────────
 
         # Taxes
         fin['Product, Shipping and gift wrap taxes collected'] = df[df['type'] == 'Order']['product sales tax'].sum() + df[df['type'] == 'Order']['shipping credits tax'].sum() + df[df['type'] == 'Order'].get('giftwrap credits tax', pd.Series([0])).sum()
@@ -297,6 +338,7 @@ def render_profit_tab():
                       fin['Liquidation Fees'])
 
         ebit = gross_income + total_cost
+        total_sales = fin['Order Sales FBA'] + fin['Order Sales FBM']
         
         total_tax = (fin['Product, Shipping and gift wrap taxes collected'] + 
                      fin['Product, Shipping and gift wrap taxes refunded'] + 
@@ -308,6 +350,7 @@ def render_profit_tab():
 
         # ── Save-to-DB handler ────────────────────────────────────────────
         calc_summary = {
+            "_Total Sales":         total_sales,
             "_Gross Income":        gross_income,
             "_Total Cost":          total_cost,
             "_Amazon EBIT":         ebit,
@@ -604,33 +647,42 @@ def render_profit_tab():
             pivot = df_all.pivot(index='line_item', columns='month_year', values='value').reindex(columns=months_available)
             pivot = pivot.fillna(0)
 
-            # ── Key Summary Strip ──────────────────────────────────────────
-            st.markdown("##### 📊 Key Metric Snapshot")
-            kpi_items = ["_Gross Income", "_Total Cost", "_Amazon EBIT", "_Amazon Net Income", "_Operating Margin %", "_Amazon Take Rate %"]
-            kpi_labels = ["Gross Income", "Total Cost", "Amazon EBIT", "Net Income", "Op. Margin %", "Take Rate %"]
+            # Ensure _Total Sales is available for all months (even if not in DB)
+            if "Order Sales FBA" in pivot.index and "Order Sales FBM" in pivot.index:
+                pivot.loc["_Total Sales"] = pivot.loc["Order Sales FBA"] + pivot.loc["Order Sales FBM"]
 
-            if len(months_available) >= 2:
-                latest = months_available[-1]
-                prev   = months_available[-2]
-                cols   = st.columns(len(kpi_items))
-                for i, (key, label) in enumerate(zip(kpi_items, kpi_labels)):
+            # ── Key Summary Strip ──────────────────────────────────────────
+            st.markdown("##### 📊 Key Metric Snapshot (YTD Monthly Average)")
+            kpi_items = ["_Gross Income", "_Total Cost", "_Amazon EBIT", "_Amazon Net Income", "_Operating Margin %", "_Amazon Take Rate %"]
+            kpi_labels = ["Avg Gross Income", "Avg Total Cost", "Avg Amazon EBIT", "Avg Net Income", "YTD Op. Margin %", "YTD Take Rate %"]
+
+            # Calculate YTD Averages for the latest year available
+            latest_year_str = sorted(list({m.split(" ")[1] for m in months_available if " " in m}), reverse=True)[0]
+            latest_year_months = [m for m in months_available if latest_year_str in m]
+            
+            ytd_avg = {}
+            if latest_year_months:
+                for key in kpi_items:
                     if key in pivot.index:
-                        val_now  = pivot.loc[key, latest]  if latest in pivot.columns else 0
-                        val_prev = pivot.loc[key, prev]    if prev   in pivot.columns else 0
-                        delta    = val_now - val_prev
-                        is_pct   = "%" in key
-                        fmt_val  = f"{val_now:.1f}%" if is_pct else f"${val_now:,.0f}"
-                        fmt_dlt  = f"{delta:+.1f}%" if is_pct else f"${delta:+,.0f}"
-                        cols[i].metric(label, fmt_val, fmt_dlt)
-            else:
-                latest = months_available[-1]
-                cols   = st.columns(len(kpi_items))
-                for i, (key, label) in enumerate(zip(kpi_items, kpi_labels)):
-                    if key in pivot.index:
-                        val_now = pivot.loc[key, latest] if latest in pivot.columns else 0
-                        is_pct  = "%" in key
-                        fmt_val = f"{val_now:.1f}%" if is_pct else f"${val_now:,.0f}"
-                        cols[i].metric(label, fmt_val)
+                        # For percentages, we calculate the true blended YTD average, not the average of percentages
+                        if "%" in key:
+                            gi_sum = sum([pivot.loc["_Gross Income", m] for m in latest_year_months if "_Gross Income" in pivot.index])
+                            if "_Operating Margin %" in key:
+                                ni_sum = sum([pivot.loc["_Amazon Net Income", m] for m in latest_year_months if "_Amazon Net Income" in pivot.index])
+                                ytd_avg[key] = (ni_sum / gi_sum * 100) if gi_sum > 0 else 0.0
+                            elif "_Amazon Take Rate %" in key:
+                                tc_sum = sum([pivot.loc["_Total Cost", m] for m in latest_year_months if "_Total Cost" in pivot.index])
+                                ytd_avg[key] = (abs(tc_sum) / gi_sum * 100) if gi_sum > 0 else 0.0
+                        else:
+                            vals = [pivot.loc[key, m] for m in latest_year_months]
+                            ytd_avg[key] = sum(vals) / len(vals) if vals else 0.0
+
+            cols = st.columns(len(kpi_items))
+            for i, (key, label) in enumerate(zip(kpi_items, kpi_labels)):
+                val = ytd_avg.get(key, 0.0)
+                is_pct = "%" in key
+                fmt_val = f"{val:.1f}%" if is_pct else f"${val:,.0f}"
+                cols[i].metric(label, fmt_val)
 
             st.markdown("---")
 
@@ -679,13 +731,46 @@ def render_profit_tab():
                 sub = pivot.loc[rows].copy()
                 sub.index = [r.lstrip("_") for r in sub.index]
 
-                # Add MoM delta column if 2+ months
                 display_df = sub.copy()
+
+                # Add MoM delta column if 2+ months
                 if len(months_available) >= 2:
                     latest_m = months_available[-1]
                     prev_m   = months_available[-2]
                     if latest_m in display_df.columns and prev_m in display_df.columns:
                         display_df["MoM Δ"] = display_df[latest_m] - display_df[prev_m]
+
+                # Group months by Year and Quarter for aggregations
+                # We will append the columns dynamically to the right
+                for yr in year_opts:
+                    yr_months = [m for m in months_available if yr in m]
+                    if yr_months:
+                        # Add Q1, Q2, Q3, Q4 sums
+                        q1 = [m for m in yr_months if any(q in m for q in ["January", "February", "March"])]
+                        q2 = [m for m in yr_months if any(q in m for q in ["April", "May", "June"])]
+                        q3 = [m for m in yr_months if any(q in m for q in ["July", "August", "September"])]
+                        q4 = [m for m in yr_months if any(q in m for q in ["October", "November", "December"])]
+                        
+                        if len(q1) > 0: display_df[f"{yr} Q1"] = display_df[q1].sum(axis=1)
+                        if len(q2) > 0: display_df[f"{yr} Q2"] = display_df[q2].sum(axis=1)
+                        if len(q3) > 0: display_df[f"{yr} Q3"] = display_df[q3].sum(axis=1)
+                        if len(q4) > 0: display_df[f"{yr} Q4"] = display_df[q4].sum(axis=1)
+                        
+                        # Add full year sum
+                        display_df[f"{yr} YTD"] = display_df[yr_months].sum(axis=1)
+
+                # Special recalculation for percentage rows on aggregated columns
+                for col in display_df.columns:
+                    if "Q" in col or "YTD" in col:
+                        if "Operating Margin %" in display_df.index and "Gross Income" in display_df.index and "Amazon Net Income" in display_df.index:
+                            gi = display_df.loc["Gross Income", col]
+                            ni = display_df.loc["Amazon Net Income", col]
+                            display_df.loc["Operating Margin %", col] = (ni / gi * 100) if gi > 0 else 0.0
+                            
+                        if "Amazon Take Rate %" in display_df.index and "Gross Income" in display_df.index and "Total Cost" in display_df.index:
+                            gi = display_df.loc["Gross Income", col]
+                            tc = display_df.loc["Total Cost", col]
+                            display_df.loc["Amazon Take Rate %", col] = (abs(tc) / gi * 100) if gi > 0 else 0.0
 
                 def style_trend(val):
                     try:
@@ -696,15 +781,21 @@ def render_profit_tab():
                         pass
                     return ""
 
-                def fmt(v):
+                def fmt_val(row_idx, val):
                     try:
-                        f = float(v)
-                        return f"${f:,.2f}" if abs(f) >= 0.01 else "—"
+                        f = float(val)
+                        if abs(f) < 0.01:
+                            return "—"
+                        if "Margin" in str(row_idx) or "Take Rate" in str(row_idx):
+                            return f"{f:.1f}%"
+                        return f"${f:,.2f}"
                     except:
-                        return str(v)
+                        return str(val)
 
-                # Format all values as $ strings for display
-                fmted = display_df.applymap(fmt)
+                # Format values
+                fmted = display_df.copy()
+                for col in fmted.columns:
+                    fmted[col] = fmted.apply(lambda r: fmt_val(r.name, r[col]), axis=1)
 
                 style_cols = ["MoM Δ"] if "MoM Δ" in fmted.columns else []
                 styled = fmted.style.applymap(style_trend, subset=style_cols) if style_cols else fmted.style
@@ -712,9 +803,10 @@ def render_profit_tab():
                 col_cfg = {}
                 for col_name in fmted.columns:
                     col_cfg[col_name] = st.column_config.TextColumn(col_name, width="small")
-                col_cfg["MoM Δ"] = st.column_config.TextColumn("MoM Δ", width="small") if "MoM Δ" in fmted.columns else None
+                if "MoM Δ" in fmted.columns:
+                    col_cfg["MoM Δ"] = st.column_config.TextColumn("MoM Δ", width="small")
 
-                st.dataframe(styled, use_container_width=True, height=min(50 + len(rows)*36, 600), column_config={k: v for k, v in col_cfg.items() if v})
+                st.dataframe(styled, use_container_width=True, height=min(50 + len(rows)*36, 600), column_config=col_cfg)
 
             render_trend_table(calc_rows, "🔑 Key Financial Summary")
             render_trend_table(raw_rows,  "📂 Full Line Items")

@@ -29,14 +29,48 @@ os.makedirs("data", exist_ok=True)
 
 st.set_page_config(page_title="SideWinder", layout="wide", initial_sidebar_state="expanded", page_icon="🎯")
 
+def get_current_theme_file():
+    config_path = ".streamlit/config.toml"
+    if os.path.exists(config_path):
+        with open(config_path, "r") as f:
+            c = f.read()
+            if 'base="light"' in c:
+                return "Light"
+    return "Dark"
+
+def apply_instant_theme():
+    # Priority: 1. Widget State, 2. Session State, 3. Config File
+    if "theme_toggle_widget" in st.session_state:
+        st.session_state.theme = st.session_state.theme_toggle_widget
+    
+    if "theme" not in st.session_state:
+        st.session_state.theme = get_current_theme_file()
+    
+    if st.session_state.theme == "Dark":
+        bg, text, s_bg = "#0f172a", "#f8fafc", "#1e293b"
+    else:
+        bg, text, s_bg = "#f8fafc", "#0f172a", "#f1f5f9"
+        
+    st.markdown(f"""
+        <style>
+        .stApp {{ background-color: {bg} !important; color: {text} !important; }}
+        [data-testid="stSidebar"] {{ background-color: {s_bg} !important; }}
+        [data-testid="stHeader"] {{ background-color: {bg}cc !important; }}
+        /* Ensure text in metrics and other blocks respects theme */
+        .stMarkdown, .stText, [data-testid="stMetricLabel"] {{ color: {text} !important; }}
+        </style>
+    """, unsafe_allow_html=True)
+
+apply_instant_theme()
+
 st.markdown("""
 <style>
 [data-testid="stMetricValue"], [data-testid="stMetricDelta"] {
-    color: #059669 !important;
+    color: #10b981 !important;
     font-weight: 800 !important;
 }
 [data-testid="metric-container"] {
-    border: 1px solid rgba(15, 23, 42, 0.1) !important;
+    border: 1px solid rgba(128, 128, 128, 0.2) !important;
     border-radius: 8px !important;
     padding: 1rem !important;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05) !important;
@@ -49,119 +83,77 @@ st.markdown("""
     --purple: rgba(168, 85, 247, 0.2) !important;
     --orange: rgba(249, 115, 22, 0.2) !important;
     --gold: rgba(250, 204, 21, 0.3) !important;
-}
-
-[data-testid="stDataFrame"] [role="columnheader"] {
-    border-bottom: 2px solid rgba(0,0,0,0.1) !important;
-}
-
-[data-testid="stDataFrame"] [aria-colindex="1"],
-[data-testid="stDataFrame"] [aria-colindex="2"],
-[data-testid="stDataFrame"] [aria-colindex="3"],
-[data-testid="stDataFrame"] [aria-colindex="4"],
-[data-testid="stDataFrame"] [aria-colindex="5"] {
-    background-color: var(--mustard) !important;
-}
-
-[data-testid="stDataFrame"] [aria-colindex="6"],
-[data-testid="stDataFrame"] [aria-colindex="7"],
-[data-testid="stDataFrame"] [aria-colindex="8"],
-[data-testid="stDataFrame"] [aria-colindex="9"] {
-    background-color: var(--blue) !important;
-}
-
-[data-testid="stDataFrame"] [aria-colindex="10"],
-[data-testid="stDataFrame"] [aria-colindex="11"],
-[data-testid="stDataFrame"] [aria-colindex="12"],
-[data-testid="stDataFrame"] [aria-colindex="13"],
-[data-testid="stDataFrame"] [aria-colindex="14"],
-[data-testid="stDataFrame"] [aria-colindex="15"] {
-    background-color: var(--purple) !important;
-}
-
-[data-testid="stDataFrame"] [aria-colindex="16"],
-[data-testid="stDataFrame"] [aria-colindex="17"],
-[data-testid="stDataFrame"] [aria-colindex="18"] {
-    background-color: var(--orange) !important;
-}
-
-[data-testid="stDataFrame"] [aria-colindex="19"],
-[data-testid="stDataFrame"] [aria-colindex="20"] {
-    background-color: var(--gold) !important;
+    --green: rgba(16, 185, 129, 0.2) !important;
 }
 </style>
 """, unsafe_allow_html=True)
 
-# SideWinder Configuration
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
-
 def init_db():
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS overrides
-                 (sku TEXT PRIMARY KEY, 
-                  warehouse_inv REAL, 
-                  monthly_vol_override REAL, 
-                  problematic_flag TEXT,
-                  product_category TEXT,
-                  last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS system_meta
-                 (key TEXT PRIMARY KEY, value TEXT)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS overrides (sku TEXT PRIMARY KEY, monthly_vol_override INTEGER)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS last_sync (id INTEGER PRIMARY KEY, timestamp TEXT)''')
+    # Competitor pricing / data
+    c.execute('''CREATE TABLE IF NOT EXISTS live_prices (sku TEXT PRIMARY KEY, current_price REAL, sales_rank INTEGER, last_updated TEXT)''')
+    # Bot Engagement logs
+    c.execute('''CREATE TABLE IF NOT EXISTS system_meta (key TEXT PRIMARY KEY, value TEXT)''')
+    conn.commit()
+    conn.close()
+
+def get_overrides():
+    conn = sqlite3.connect(DB_PATH)
+    df = pd.read_sql_query("SELECT * FROM overrides", conn)
+    conn.close()
+    return df
+
+def save_override(sku, field, value):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute(f"INSERT OR REPLACE INTO overrides (sku, {field}) VALUES (?, ?)", (sku, value))
     conn.commit()
     conn.close()
 
 def get_last_sync():
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute("SELECT value FROM system_meta WHERE key='last_sync'")
+    c.execute("SELECT timestamp FROM last_sync ORDER BY id DESC LIMIT 1")
     res = c.fetchone()
     conn.close()
-    return datetime.fromisoformat(res[0]) if res else None
+    return datetime.strptime(res[0], "%Y-%m-%d %H:%M:%S") if res else None
 
 def set_last_sync():
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    now = datetime.now().isoformat()
-    c.execute("INSERT OR REPLACE INTO system_meta (key, value) VALUES ('last_sync', ?)", (now,))
+    c.execute("INSERT INTO last_sync (timestamp) VALUES (?)", (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),))
     conn.commit()
     conn.close()
 
-def get_overrides():
-    conn = sqlite3.connect(DB_PATH)
+def format_acos(val):
     try:
-        # Check if new column exists to prevent crash
-        c = conn.cursor()
-        c.execute("ALTER TABLE overrides ADD COLUMN product_category TEXT")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
-        
-    df = pd.read_sql_query("SELECT * FROM overrides", conn)
-    conn.close()
-    return df
+        val = float(val)
+        if val > 35: return 'color: white; background-color: #ef4444; font-weight: bold'
+        if val > 20: return 'color: black; background-color: #fbbf24'
+        return 'color: white; background-color: #10b981'
+    except: return ''
 
-def save_override(sku, column, value):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("SELECT sku FROM overrides WHERE sku=?", (sku,))
-    if c.fetchone():
-        c.execute(f"UPDATE overrides SET {column}=?, last_updated=CURRENT_TIMESTAMP WHERE sku=?", (value, sku))
-    else:
-        c.execute(f"INSERT INTO overrides (sku, {column}) VALUES (?, ?)", (sku, value))
-    conn.commit()
-    conn.close()
+def format_abc(val):
+    if val == 'A':
+        return 'background-color: rgba(16, 185, 129, 0.2); color: #047857; font-weight: bold'
+    elif val == 'B':
+        return 'background-color: rgba(245, 158, 11, 0.2); color: #d97706; font-weight: bold'
+    elif val == 'C':
+        return 'background-color: rgba(239, 68, 68, 0.2); color: #b91c1c; font-weight: bold'
+    return 'color: #475569'
 
-def fetch_amazon_data():
-    st.info("🔄 Initiating SideWinder SP-API Telemetry Sync...")
-    time.sleep(1) 
-    st.success("✅ Amazon Telemetry Ingested (Inventory, Sales, PPC).")
-    return pd.DataFrame() 
+def safe_calc_ads(row):
+    try:
+        total = float(row.get('30 Day Sales', 0))
+        ppc = float(row.get('PPC SALES', 0))
+        if total <= 0: return 0
+        return ppc / total
+    except: return 0
 
 def calculate_recommendation(row):
-    """
-    SideWinder V2 Intelligence Engine
-    Returns a tuple of (Primary Recommendation, list of Secondary Badges)
-    """
     try:
         fba = float(row.get('Total FBA', 0)) if str(row.get('Total FBA')) != '—' else 0
         proj = float(row.get('Avg Projector', 0)) if str(row.get('Avg Projector')) != '—' else 0
@@ -218,38 +210,31 @@ overrides_df = get_overrides()
 
 if os.path.exists("targets_source.xlsx"):
     df_main = pd.read_excel("targets_source.xlsx", sheet_name="Targets", skiprows=2)
-    # Ensure ID columns are strings to prevent pyarrow type errors
-    df_main['SKU'] = df_main['SKU'].astype(str)
-    df_main['ASIN'] = df_main['ASIN'].astype(str)
-    df_main = df_main.dropna(subset=['SKU', 'ASIN'])
 else:
-    st.error("❌ 'targets_source.xlsx' not found. Ensure it is in the project root.")
-    st.stop()
+    df_main = pd.DataFrame(columns=['SKU', 'ASIN', 'Retail Price', '30 Day Sales', 'Total FBA'])
+
+# Load sync data
+sync_df = pd.DataFrame()
+if os.path.exists("data/last_sync.csv"):
+    sync_df = pd.read_csv("data/last_sync.csv")
 
 df_merged = df_main.merge(overrides_df, left_on='SKU', right_on='sku', how='left')
 
-# Initialize session state for inventory sync results
-if "inv_sync_df" not in st.session_state:
-    st.session_state.inv_sync_df = None
+try:
+    conn = sqlite3.connect("data/overrides.db")
+    df_live = pd.read_sql_query("SELECT sku as lp_sku, current_price as `Our Current Price` FROM our_live_prices", conn)
+    conn.close()
+    if not df_live.empty:
+        df_merged = df_merged.merge(df_live, left_on='SKU', right_on='lp_sku', how='left')
+        df_merged = df_merged.drop(columns=['lp_sku'])
+except Exception:
+    pass
 
-# ---- GLOBAL MERGE LOGIC (M1 + M2) ----
-sync_df = None
-sync_ts = "Unknown"
+if 'Our Current Price' not in df_merged.columns:
+    df_merged['Our Current Price'] = 0.0
 
-# 1. Load sync data from disk (survives tab switches)
-if os.path.exists("data/last_sync.csv"):
-    try:
-        sync_df = pd.read_csv("data/last_sync.csv")
-        with open("data/last_sync_time.txt", "r") as f:
-            sync_ts = f.read().strip()
-    except Exception:
-        pass
-elif st.session_state.get("inv_sync_df") is not None:
-    sync_df = st.session_state.inv_sync_df
-    sync_ts = st.session_state.get("inv_sync_ts", "Unknown")
 
-if sync_df is not None:
-    sync_df["SKU"] = sync_df["SKU"].astype(str).str.upper().str.strip()
+if not df_merged.empty and not sync_df.empty:
     df_merged["SKU_upper"] = df_merged["SKU"].astype(str).str.upper().str.strip()
     
     # Target columns to pull from sync data
@@ -260,23 +245,20 @@ if sync_df is not None:
     
     merged_with_sync = df_merged.merge(sync_df[["SKU"] + valid_sync_cols], left_on="SKU_upper", right_on="SKU", how="left", suffixes=("", "_sync"))
     
-    # Overwrite the base columns with Live Sync columns wherever they exist (ignore '—' dead stock markers)
+    # Priority update: If SP-API sync data exists for a column, overwrite the spreadsheet data
     for col in valid_sync_cols:
-        sync_col = col + "_sync"
+        sync_col = f"{col}_sync" if f"{col}_sync" in merged_with_sync.columns else col
         if sync_col in merged_with_sync.columns:
             valid_mask = (merged_with_sync[sync_col].notna()) & (merged_with_sync[sync_col] != '—')
             if col in ["Units Sold 7 Days", "Units Sold 30 Days", "7 Day Sales", "30 Day Sales", "PPC SALES", "PPC Spend", "PPC ACOS"]:
-                merged_with_sync.loc[valid_mask, col] = pd.to_numeric(merged_with_sync.loc[valid_mask, sync_col], errors="coerce").fillna(0)
+                # Ensure the target column is float first to prevent dtype incompatibility errors when assigning
+                merged_with_sync[col] = pd.to_numeric(merged_with_sync[col], errors='coerce').astype(float)
+                merged_with_sync.loc[valid_mask, col] = pd.to_numeric(merged_with_sync.loc[valid_mask, sync_col], errors="coerce").fillna(0).astype(float)
             else:
                 merged_with_sync.loc[valid_mask, col] = merged_with_sync.loc[valid_mask, sync_col]
-            
-    df_merged = merged_with_sync.drop(columns=[c for c in merged_with_sync.columns if c.endswith("_sync") or c == "SKU_upper"], errors="ignore")
-    st.session_state.live_data_loaded = True
-    st.session_state.live_sync_ts = sync_ts
-else:
-    st.session_state.live_data_loaded = False
 
-# 2. Fallbacks for missing columns
+    df_merged = merged_with_sync.drop(columns=[c for c in merged_with_sync.columns if c.endswith("_sync") or c == "SKU_upper"], errors="ignore")
+
 if "FBA Available" not in df_merged.columns:
     df_merged["FBA Available"] = df_merged.get("Units Available", 0).fillna(0)
 if "Reserved" not in df_merged.columns:
@@ -297,80 +279,63 @@ def safe_calc_proj(row):
     u30 = float(row.get('Units Sold 30 Days', 0)) if str(row.get('Units Sold 30 Days')) not in ['—', 'nan', ''] else 0
     fba_avail = float(row.get('FBA Available', 0)) if str(row.get('FBA Available')) not in ['—', 'nan', ''] else 0
 
-    # Base Rates
-    daily_7d = u7 / 7.0
-    daily_30d = u30 / 30.0
+    daily_7d = u7 / 7
+    daily_30d = u30 / 30
 
-    # 1. Stockout / Critical Inventory Condition
-    # If 7D velocity is 0 but 30D is > 0, AND inventory is 0, we likely stocked out recently.
-    # The 7D average is poisoned (artificially 0). We rely entirely on the 30D average.
+    # 1. Stockout Logic: If 7-day is 0 but 30-day is positive, and stock is very low, 
+    # we assume they were only in stock for a portion of the month. 
+    # A conservative proxy: multiply the 30-day average by a 1.25x correction factor to account for lost days.
     if u7 == 0 and u30 > 0 and fba_avail <= 1:
-        # We assume they were only in stock for a portion of the month. 
-        # A conservative proxy: multiply the 30-day average by a 1.25x correction factor to account for lost days.
         smart_daily = daily_30d * 1.25
 
-    # 2. Velocity Drop / End of Life Condition
-    # If 7D is 0, 30D is > 0, BUT we have plenty of stock, the product is dying (not a stockout).
-    elif u7 == 0 and u30 > 0 and fba_avail > 10:
-        # Heavy penalty on projection (Momentum is dead)
-        smart_daily = (daily_7d * 0.8) + (daily_30d * 0.2)
+    # 2. Inactivity Logic: If both are 0, projected volume is 0
+    elif u7 == 0 and u30 == 0:
+        smart_daily = 0
 
     # 3. Standard Momentum Condition (Healthy Stock)
     # Weight the recent 7 days heavier (60%) to catch acceleration/deceleration.
     else:
         smart_daily = (daily_7d * 0.6) + (daily_30d * 0.4)
 
-    # Calculate 31-day monthly volume projection
-    projected_vol = smart_daily * 31
-    
-    # Floor at 0
-    return max(0.0, projected_vol)
+    return smart_daily * 30
 
 df_merged['Avg Projector'] = df_merged.apply(safe_calc_proj, axis=1)
-
-# Ensure Monthly Unit Volume picks up the new Smart Projection if no manual override exists
 df_merged['Monthly Unit Volume'] = pd.to_numeric(df_merged.get('monthly_vol_override', pd.NA), errors='coerce').fillna(df_merged['Avg Projector'])
 
-def safe_calc_ads(row):
-    ppc = float(row.get('PPC SALES', 0)) if str(row.get('PPC SALES')) != '—' else 0
-    sales30 = float(row.get('30 Day Sales', 0)) if str(row.get('30 Day Sales')) != '—' else 0
-    total = sales30 + ppc
-    return ppc / total if total > 0 else 0
-
-df_merged['% Ads/Org'] = df_merged.apply(safe_calc_ads, axis=1)
-
-df_merged['Recommendation'] = df_merged.apply(calculate_recommendation, axis=1)
-
-
-# Placeholders for future API/Excel data
-if 'Retail Price' not in df_merged.columns:
-    df_merged['Retail Price'] = pd.NA
+# Derive PPC Spend if not present (Spend = PPC SALES * PPC ACOS)
 if 'PPC Spend' not in df_merged.columns:
-    df_merged['PPC Spend'] = pd.NA
-
-# Product Category override takes precedence over default
+    _ppc_sales = pd.to_numeric(df_merged.get('PPC SALES', 0), errors='coerce').fillna(0)
+    _ppc_acos = pd.to_numeric(df_merged.get('PPC ACOS', 0), errors='coerce').fillna(0)
+    df_merged['PPC Spend'] = _ppc_sales * _ppc_acos
+df_merged['% Ads/Org'] = df_merged.apply(safe_calc_ads, axis=1)
+df_merged['Recommendation'] = df_merged.apply(calculate_recommendation, axis=1)
+# Map local overrides to display columns
 if 'product_category' in df_merged.columns:
-    df_merged['Product Category'] = df_merged['product_category'].fillna('Uncategorized')
+    df_merged['Product Category'] = df_merged['product_category']
+elif 'Projection Grouping' in df_merged.columns:
+    df_merged['Product Category'] = df_merged['Projection Grouping']
 else:
-    df_merged['Product Category'] = "Uncategorized"
+    df_merged['Product Category'] = 'Uncategorized'
 
 # ABC Pareto Classification (Revenue Based)
-df_merged['30 Day Sales Num'] = pd.to_numeric(df_merged['30 Day Sales'], errors='coerce').fillna(0)
-abc_calc = df_merged[['SKU', '30 Day Sales Num']].copy().sort_values(by='30 Day Sales Num', ascending=False)
-total_abc_sales = abc_calc['30 Day Sales Num'].sum()
+if 'ABC Class' not in df_merged.columns:
+    df_merged['30 Day Sales Num'] = pd.to_numeric(df_merged['30 Day Sales'].astype(str).str.replace('$', '').str.replace(',', '').str.replace('—', '0'), errors='coerce').fillna(0)
+    abc_calc = df_merged[['SKU', '30 Day Sales Num']].copy().sort_values(by='30 Day Sales Num', ascending=False)
+    total_abc_sales = abc_calc['30 Day Sales Num'].sum()
 
-if total_abc_sales > 0:
-    abc_calc['Cum_Pct'] = abc_calc['30 Day Sales Num'].cumsum() / total_abc_sales
-    abc_calc['ABC Class'] = abc_calc['Cum_Pct'].apply(lambda pct: 'A' if pct <= 0.70 else ('B' if pct <= 0.90 else 'C'))
-else:
-    abc_calc['ABC Class'] = 'C'
+    if total_abc_sales > 0:
+        abc_calc['Cum_Pct'] = abc_calc['30 Day Sales Num'].cumsum() / total_abc_sales
+        abc_calc['ABC Class'] = abc_calc['Cum_Pct'].apply(lambda pct: 'A' if pct <= 0.70 else ('B' if pct <= 0.90 else 'C'))
+    else:
+        abc_calc['ABC Class'] = 'C'
 
-df_merged = df_merged.merge(abc_calc[['SKU', 'ABC Class']], on='SKU', how='left')
+    df_merged = df_merged.merge(abc_calc[['SKU', 'ABC Class']], on='SKU', how='left')
+    df_merged.drop(columns=['30 Day Sales Num'], inplace=True)
 
-# --- Main UI Flow ---
-init_db()
-overrides_df = get_overrides()
-last_sync = get_last_sync()
+st.session_state.df_merged = df_merged
+
+if 'Retail Price' not in df_merged.columns:
+    df_merged['Retail Price'] = 0
 
 # Load logo as base64 for embedding
 base64_logo = ""
@@ -381,34 +346,52 @@ if os.path.exists("logo.jpg"):
 # Sidebar
 st.sidebar.header("🕹️ Control Node")
 
-# Cooldown Logic (15 Minutes)
-COOLDOWN_MINUTES = 15
-can_refresh = True
-remaining_time = timedelta(0)
+# --- Theme Switcher ---
+def set_theme_file(theme_name):
+    os.makedirs(".streamlit", exist_ok=True)
+    if theme_name == "Dark":
+        config_str = '''[theme]
+base="dark"
+primaryColor="#0d9488"
+backgroundColor="#0f172a"
+secondaryBackgroundColor="#1e293b"
+textColor="#f8fafc"
+'''
+    else:
+        config_str = '''[theme]
+base="light"
+primaryColor="#0f766e"
+backgroundColor="#f8fafc"
+secondaryBackgroundColor="#f1f5f9"
+textColor="#0f172a"
+'''
+    with open(".streamlit/config.toml", "w") as f:
+        f.write(config_str)
 
-if last_sync:
-    elapsed = datetime.now() - last_sync
-    if elapsed < timedelta(minutes=COOLDOWN_MINUTES):
-        can_refresh = False
-        remaining_time = timedelta(minutes=COOLDOWN_MINUTES) - elapsed
+theme_choice = st.sidebar.radio("🎨 Theme", ["Dark", "Light"], 
+                                 index=0 if st.session_state.theme == "Dark" else 1, 
+                                 horizontal=True, key="theme_toggle_widget")
 
-if can_refresh:
-    if st.sidebar.button("Ready for Refresh ✅", use_container_width=True):
-        with st.sidebar.status("🚀 SideWinder Sync Initiated...", expanded=True) as status:
-            st.write("Step 1/3: Requesting Partial Reports (Inventory/Sales)...")
-            time.sleep(2)
-            st.write("Step 2/3: Polling Amazon Queue (Simulated)...")
-            time.sleep(2)
-            st.write("Step 3/3: Ingesting Telemetry & Updating Local Cache...")
-            set_last_sync()
-            time.sleep(1)
-            status.update(label="✅ Sync Complete!", state="complete", expanded=False)
-        time.sleep(1)
-        st.rerun()
+if theme_choice != st.session_state.theme:
+    st.session_state.theme = theme_choice
+    set_theme_file(theme_choice)
+    st.rerun()
+
+# Apply immediate CSS injection for seamless transition
+if st.session_state.theme == "Dark":
+    st.markdown("""
+        <style>
+        .stApp { background-color: #0f172a; color: #f8fafc; }
+        [data-testid="stSidebar"] { background-color: #1e293b; }
+        </style>
+    """, unsafe_allow_html=True)
 else:
-    # Format remaining time M:S
-    m, s = divmod(int(remaining_time.total_seconds()), 60)
-    st.sidebar.button(f"Refresh Locked ({m}m {s}s)", disabled=True, use_container_width=True)
+    st.markdown("""
+        <style>
+        .stApp { background-color: #f8fafc; color: #0f172a; }
+        [data-testid="stSidebar"] { background-color: #f1f5f9; }
+        </style>
+    """, unsafe_allow_html=True)
 
 st.sidebar.markdown("---")
 st.sidebar.info(f"Loaded {len(df_merged)} ASINs into SideWinder.")
@@ -419,11 +402,12 @@ with col_main:
     st.markdown("""
         <div style='display: flex; align-items: center; gap: 25px; margin-bottom: 25px;'>
             <img src="data:image/jpeg;base64,{}" width="180">
-            <h1 style='margin: 0; padding: 0; font-size: 3.5rem; font-weight: 800; letter-spacing: -0.05em; color: #1e293b; line-height: 1;'>SideWinder Dashboard</h1>
+            <h1 style='margin: 0; padding: 0; font-size: 3.5rem; font-weight: 800; letter-spacing: -0.05em; line-height: 1;'>SideWinder Dashboard</h1>
         </div>
         """.format(base64_logo), unsafe_allow_html=True)
     
     # Sync Status Header
+    last_sync = get_last_sync()
     if last_sync:
         elapsed_hours = (datetime.now() - last_sync).total_seconds() / 3600
         sync_str = last_sync.strftime("%Y-%m-%d %H:%M:%S")
@@ -449,7 +433,7 @@ with col_main:
     estimated_sales_next_30d = (monthly_vol * retail_price).sum()
     
     ppc_sales_series = pd.to_numeric(df_merged['PPC SALES'], errors='coerce').fillna(0)
-    ppc_spend_series = pd.to_numeric(df_merged['PPC Spend'], errors='coerce').fillna(0)
+    ppc_spend_series = pd.to_numeric(df_merged.get('PPC Spend', pd.Series([0]*len(df_merged))), errors='coerce').fillna(0)
     total_ppc_spend = ppc_spend_series.sum()
     
     total_acos = (total_ppc_spend / total_ppc_sales) if total_ppc_sales > 0 else 0
@@ -457,17 +441,34 @@ with col_main:
 
     # Pages
     page = st.sidebar.radio("🧭 Navigation", 
-                            ["🦅 War Room (Mission Control)",
-                             "📊 360-View Dashboard", 
-                             "💰 Profitability (Pillar 2)", 
-                             "⚔️ Competitor Tracker (Pillar 4)"])
+                            ["🦅 War Room Dashboard",
+                             "📊 360-View ASIN", 
+                             "💰 Profitability", 
+                             "⚔️ Competitor Tracker"])
 
-    if page == "🦅 War Room (Mission Control)":
+    if page == "🦅 War Room Dashboard":
         from war_room_tab import render_war_room_tab
         render_war_room_tab()
 
-    elif page == "📊 360-View Dashboard":
-        st.markdown("### 📊 360-View Dashboard")
+    elif page == "📊 360-View ASIN":
+        head_c1, head_c2 = st.columns([0.8, 0.2])
+        head_c1.markdown("### 📊 360-View ASIN")
+        if SP_SYNC_AVAILABLE:
+            if head_c2.button("🔄 Sync with SP-API", use_container_width=True):
+                with st.spinner("Syncing data via Amazon SP-API... This takes a few moments."):
+                    pairs = list(zip(df_merged["SKU"].astype(str).str.upper().str.strip(), df_merged["ASIN"].astype(str).str.strip()))
+                    seen_s = set()
+                    unique_pairs = []
+                    for p in pairs:
+                        if p[0] not in seen_s and p[0] not in ("SKU", "NAN", ""):
+                            seen_s.add(p[0])
+                            unique_pairs.append(p)
+                    result_df = run_inventory_sync(unique_pairs)
+                    if result_df is not None and not result_df.empty:
+                        result_df.to_csv("data/last_sync.csv", index=False)
+                        with open("data/last_sync_time.txt", "w") as f: f.write(datetime.now().strftime("%Y-%m-%d %H:%M:%S UTC"))
+                    set_last_sync()
+                    st.rerun()
         
         # Dashboard KPIs (Global)
         kpi1, kpi2, kpi3, kpi4 = st.columns(4)
@@ -487,80 +488,26 @@ with col_main:
 
         st.markdown("---")
 
-        # FBA Sync Section (Integrated)
-        with st.expander("🔄 FBA Inventory Sync Console", expanded=False):
-            st.markdown("#### Live FBA Telemetry Pull")
-            st.caption("Pulls live inventory from SP-API for all active ASINs.")
-            
-            col_sync_btn, col_sync_status = st.columns([1, 3])
-            
-            if "inv_sync_result" not in st.session_state:
-                st.session_state.inv_sync_result = None
-            
-            run_sync = col_sync_btn.button("▶ Run Sync Now", use_container_width=True)
-            
-            if run_sync:
-                pairs = list(zip(df_merged["SKU"].str.upper().str.strip(), df_merged["ASIN"].str.strip()))
-                seen_s = set()
-                unique_pairs = []
-                for p in pairs:
-                    if p[0] not in seen_s and p[0] not in ("SKU", "NAN", ""):
-                        seen_s.add(p[0])
-                        unique_pairs.append(p)
-
-                progress_bar = st.progress(0, text="Initializing...")
-                
-                try:
-                    from sp_inventory_sync import run_inventory_sync
-                    result_df = run_inventory_sync(unique_pairs, progress_callback=lambda msg, pct: progress_bar.progress(pct/100, text=msg))
-                    result_df.to_csv("data/last_sync.csv", index=False)
-                    st.session_state.inv_sync_df = result_df
-                    st.session_state.inv_sync_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S UTC")
-                    with open("data/last_sync_time.txt", "w") as f: f.write(st.session_state.inv_sync_ts)
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Sync Failed: {e}")
-
-        if st.session_state.get("live_data_loaded", False):
-            st.info(f"✅ **Live SP-API data loaded** — Last sync: `{st.session_state.get('live_sync_ts', 'Unknown')}`")
-        else:
-            st.warning("⚠️ **Showing offline/static Excel data.** Run an Inventory Sync to see live Amazon data.")
+        # Filter UI
+        f1, f2, f3, f4 = st.columns([0.2, 0.2, 0.2, 0.4])
+        _sku_options = sorted(df_merged['SKU'].dropna().unique().tolist())
+        sku_filter = f1.selectbox("Filter SKU", ["All"] + _sku_options)
         
-        # Display Dataframe logic...
-        df_display_with_sync = df_merged.copy()
+        _cat_options = sorted(df_merged['Product Category'].dropna().unique().tolist())
+        cat_filter = f2.selectbox("Filter Category", ["All"] + _cat_options)
         
-        search_query = st.text_input("Search SKU or ASIN", "")
-        if search_query:
-            df_display = df_display_with_sync[df_display_with_sync['SKU'].str.contains(search_query, case=False) | df_display_with_sync['ASIN'].str.contains(search_query, case=False)]
-        else:
-            df_display = df_display_with_sync
+        abc_filter = f3.selectbox("Filter ABC Class", ["All", "A", "B", "C"])
+        
+        rec_filter = f4.selectbox("Filter Recommendation", ["All", "🚨 REORDER IMMEDIATELY (Stockout Risk)", "📉 EXCESS DETECTED (Run Deal/Liquidate)", "💸 HIGH AD RELIANCE (Optimize ACoS)", "💀 DEAD STOCK (Liquidate ASAP)", "✅ TARGETS OPTIMAL"])
 
-        def format_abc(val):
-            if val == 'A':
-                return "background-color: rgba(5, 150, 105, 0.15); color: #047857; font-weight: bold;"
-            elif val == 'B':
-                return "background-color: rgba(245, 158, 11, 0.15); color: #d97706; font-weight: bold;"
-            elif val == 'C':
-                return "background-color: rgba(220, 38, 38, 0.15); color: #b91c1c; font-weight: bold;"
-            return "color: #475569"
+        df_display = df_merged.copy()
+        if sku_filter != "All": df_display = df_display[df_display['SKU'] == sku_filter]
+        if cat_filter != "All": df_display = df_display[df_display['Product Category'] == cat_filter]
+        if abc_filter != "All": df_display = df_display[df_display['ABC Class'] == abc_filter]
+        if rec_filter != "All": df_display = df_display[df_display['Recommendation'].str.contains(rec_filter, regex=False)]
 
-        def format_acos(val):
-            try:
-                v = float(val)
-            except (ValueError, TypeError):
-                return "color: #475569"
-            if pd.isna(v) or v == 0:
-                return "color: #475569"
-            if 0 < v <= 1.0:
-                v = v * 100
-            if v <= 25:
-                return "background-color: rgba(5, 150, 105, 0.15); color: #047857; font-weight: bold;"
-            elif v <= 30:
-                return "background-color: rgba(245, 158, 11, 0.15); color: #d97706; font-weight: bold;"
-            else:
-                return "background-color: rgba(220, 38, 38, 0.15); color: #b91c1c; font-weight: bold;"
-
-        display_cols = ['SKU', 'ASIN', 'ABC Class', 'Product Category', 'Retail Price']
+        # --- Dynamic Column Selector ---
+        display_cols = ['SKU', 'ASIN', 'ABC Class', 'Product Category', 'Retail Price', 'Our Current Price']
         if 'FBA Available' in df_display.columns:
             display_cols.extend(['FBA Available', 'Reserved', 'Inbound (Pending)'])
         display_cols.extend(['Total FBA', 'Units Sold 7 Days', 'Units Sold 30 Days', 'Monthly Unit Volume', '7 Day Sales', '30 Day Sales', 'PPC Spend', 'PPC SALES', 'PPC ACOS', 'Recommendation', 'Excess Units'])
@@ -568,7 +515,7 @@ with col_main:
         display_cols = [c for c in display_cols if c in df_display.columns]
         df_num = df_display[display_cols].copy()
         
-        for col in ['7 Day Sales', '30 Day Sales', 'Retail Price', 'PPC Spend', 'PPC SALES', 'PPC ACOS', 
+        for col in ['7 Day Sales', '30 Day Sales', 'Retail Price', 'Our Current Price', 'PPC Spend', 'PPC SALES', 'PPC ACOS', 
                     'FBA Available', 'Reserved', 'Inbound (Pending)', 'Total FBA', 'Units Sold 7 Days', 
                     'Units Sold 30 Days', 'Monthly Unit Volume', 'Excess Units']:
             if col in df_num.columns:
@@ -581,6 +528,7 @@ with col_main:
             "7 Day Sales": st.column_config.NumberColumn("7 Day Sales", format="$%.2f"),
             "30 Day Sales": st.column_config.NumberColumn("30 Day Sales", format="$%.2f"),
             "Retail Price": st.column_config.NumberColumn("Retail Price", format="$%.2f"),
+            "Our Current Price": st.column_config.NumberColumn("Current Price", format="$%.2f"),
             "PPC Spend": st.column_config.NumberColumn("PPC Spend", format="$%.2f"),
             "PPC SALES": st.column_config.NumberColumn("PPC SALES", format="$%.2f"),
             "PPC ACOS": st.column_config.NumberColumn("PPC ACOS", format="%.2f %%"),
@@ -594,8 +542,24 @@ with col_main:
             "Excess Units": st.column_config.NumberColumn("Excess Units", format="%d")
         }
 
-        styled_df = df_num.style.map(format_acos, subset=['PPC ACOS'] if 'PPC ACOS' in df_num.columns else None).map(format_abc, subset=['ABC Class'] if 'ABC Class' in df_num.columns else None)
-        st.dataframe(styled_df, use_container_width=True, height=600, column_config=col_cfg)
+        if '30 Day Sales' in df_num.columns:
+            df_num = df_num.sort_values(by='30 Day Sales', ascending=False)
+        
+        
+        def highlight_sale(row):
+            styles = [''] * len(row)
+            if 'Our Current Price' in row.index and 'Retail Price' in row.index:
+                cp = pd.to_numeric(row['Our Current Price'], errors='coerce')
+                rp = pd.to_numeric(row['Retail Price'], errors='coerce')
+                if pd.notna(cp) and pd.notna(rp) and cp > 0 and cp < rp:
+                    idx = list(row.index).index('Our Current Price')
+                    styles[idx] = 'background-color: rgba(16, 185, 129, 0.2); color: #047857; font-weight: bold;'
+            return styles
+
+        styled_df = df_num.style.map(format_acos, subset=['PPC ACOS'] if 'PPC ACOS' in df_num.columns else None)\
+                                .map(format_abc, subset=['ABC Class'] if 'ABC Class' in df_num.columns else None)\
+                                .apply(highlight_sale, axis=1)
+        st.dataframe(styled_df, use_container_width=True, height=600, column_config=col_cfg, selection_mode='multi-row', on_select='ignore')
 
         st.markdown("### 🔥 Top 80% Volume Drivers (Pareto)")
         df_pareto = df_display[df_display['Monthly Unit Volume'] > 0].copy()
@@ -607,11 +571,11 @@ with col_main:
 
         df_top80_num = df_top80[['SKU', 'ASIN', 'Monthly Unit Volume', '30 Day Sales', 'PPC ACOS']].copy()
         for col in ['Monthly Unit Volume', '30 Day Sales', 'PPC ACOS']:
-            df_top80_num[col] = pd.to_numeric(df_top80_num[col].astype(str).str.replace('—', '0').str.replace('$', '', regex=False).str.replace('%', '', regex=False).str.replace(',', '', regex=False), errors='coerce').fillna(0)
-            
+            df_top80_num[col] = pd.to_numeric(df_top80_num[col].astype(str).str.replace('—', '0').str.replace('$', '').str.replace('%', '').str.replace(',', ''), errors='coerce').fillna(0)
+        
         if 'PPC ACOS' in df_top80_num.columns:
             df_top80_num.loc[df_top80_num['PPC ACOS'] <= 1.0, 'PPC ACOS'] = df_top80_num['PPC ACOS'] * 100
-            
+
         col_cfg_80 = {
             "Monthly Unit Volume": st.column_config.NumberColumn("Monthly Vol", format="%.2f"),
             "30 Day Sales": st.column_config.NumberColumn("30 Day Sales", format="$%.2f"),
@@ -641,12 +605,15 @@ with col_main:
         df_category['PPC_ACOS'] = df_category.apply(lambda x: x['PPC_Spend'] / x['PPC_Sales'] if x['PPC_Sales'] > 0 else 0, axis=1)
         df_category = df_category.rename(columns={'Active_SKUs': 'Active SKUs', 'Total_FBA': 'Total FBA', 'Avg_Projector': 'Avg Projector', 'Monthly_Unit_Volume': 'Monthly Unit Volume', 'Sales_30_Day': '30 Day Sales', 'PPC_Sales': 'PPC SALES', 'PPC_Spend': 'PPC Spend', 'Excess_Units': 'Excess Units', 'PPC_ACOS': 'PPC ACOS'})
         df_category = df_category.sort_values(by='30 Day Sales', ascending=False)
-        col_cfg_cat = {"Active SKUs": st.column_config.NumberColumn("Active SKUs", format="%d"), "Total FBA": st.column_config.NumberColumn("Total FBA", format="%d"), "Monthly Unit Volume": st.column_config.NumberColumn("Monthly Vol", format="%.2f"), "30 Day Sales": st.column_config.NumberColumn("30 Day Sales", format="$%.2f"), "PPC Spend": st.column_config.NumberColumn("PPC Spend", format="$%.2f"), "PPC SALES": st.column_config.NumberColumn("PPC SALES", format="$%.2f"), "PPC ACOS": st.column_config.NumberColumn("PPC ACOS", format="%.2f %%"), "Excess Units": st.column_config.NumberColumn("Excess Units", format="%d")}
-        df_category_num = df_category.copy()
-        if 'PPC ACOS' in df_category_num.columns:
-            df_category_num.loc[df_category_num['PPC ACOS'] <= 1.0, 'PPC ACOS'] = df_category_num['PPC ACOS'] * 100
-        styled_cat = df_category_num[['Product Category', 'Active SKUs', 'Total FBA', 'Avg Projector', 'Monthly Unit Volume', '30 Day Sales', 'PPC Spend', 'PPC SALES', 'PPC ACOS', 'Excess Units']].style.map(format_acos, subset=['PPC ACOS'])
-        st.dataframe(styled_cat, use_container_width=True, column_config=col_cfg_cat)
+        if not df_category.empty and df_category['Product Category'].iloc[0] != 'Uncategorized':
+            col_cfg_cat = {"Active SKUs": st.column_config.NumberColumn("Active SKUs", format="%d"), "Total FBA": st.column_config.NumberColumn("Total FBA", format="%d"), "Monthly Unit Volume": st.column_config.NumberColumn("Monthly Vol", format="%.2f"), "30 Day Sales": st.column_config.NumberColumn("30 Day Sales", format="$%.2f"), "PPC Spend": st.column_config.NumberColumn("PPC Spend", format="$%.2f"), "PPC SALES": st.column_config.NumberColumn("PPC SALES", format="$%.2f"), "PPC ACOS": st.column_config.NumberColumn("PPC ACOS", format="%.2f %%"), "Excess Units": st.column_config.NumberColumn("Excess Units", format="%d")}
+            df_category_num = df_category.copy()
+            if 'PPC ACOS' in df_category_num.columns:
+                df_category_num.loc[df_category_num['PPC ACOS'] <= 1.0, 'PPC ACOS'] = df_category_num['PPC ACOS'] * 100
+            styled_cat = df_category_num[['Product Category', 'Active SKUs', 'Total FBA', 'Avg Projector', 'Monthly Unit Volume', '30 Day Sales', 'PPC Spend', 'PPC SALES', 'PPC ACOS', 'Excess Units']].style.map(format_acos, subset=['PPC ACOS'])
+            st.dataframe(styled_cat, use_container_width=True, column_config=col_cfg_cat)
+        else:
+            st.info("No Product Category data found. Add categories via the Override Console or source spreadsheet.")
 
         st.markdown("### 📝 Manual Override Console")
         with st.expander("Update SKU Insights"):
@@ -657,11 +624,11 @@ with col_main:
                 save_override(target_sku, "monthly_vol_override", override_val)
                 st.success(f"Override saved for {target_sku}")
 
-    elif page == "💰 Profitability (Pillar 2)":
+    elif page == "💰 Profitability":
         from profit_tab import render_profit_tab
         render_profit_tab()
         
-    elif page == "⚔️ Competitor Tracker (Pillar 4)":
+    elif page == "⚔️ Competitor Tracker":
         from competitor_tab import render_competitor_tab
         render_competitor_tab()
 

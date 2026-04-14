@@ -52,10 +52,14 @@ def fetch_excess_inventory(progress_callback=None):
     api = Reports(credentials=CREDS, marketplace=Marketplaces.US)
     progress("📋 Requesting FBA Inventory Planning Report (for Excess data)...", 10)
     
-    resp = api.create_report(
-        reportType=ReportType.GET_FBA_INVENTORY_PLANNING_DATA,
-        marketplaceIds=[Marketplaces.US.marketplace_id]
-    )
+    try:
+        resp = api.create_report(
+            reportType=ReportType.GET_FBA_INVENTORY_PLANNING_DATA,
+            marketplaceIds=[Marketplaces.US.marketplace_id]
+        )
+    except Exception as e:
+        progress(f"⚠️ Excess Report Throttled: {e}. Skipping excess units.", 15)
+        return pd.DataFrame()
     report_id = resp.payload.get("reportId")
     if not report_id:
         return pd.DataFrame() # Fallback
@@ -117,6 +121,85 @@ def fetch_excess_inventory(progress_callback=None):
     df_excess = df.groupby('ASIN', as_index=False)[['Excess Units', 'Units Sold 7 Days', 'Units Sold 30 Days', '7 Day Sales', '30 Day Sales']].sum()
     
     return df_excess
+
+
+def fetch_business_report_sales(days, progress_callback=None):
+    def progress(msg, pct):
+        if progress_callback:
+            progress_callback(msg, pct)
+
+    api = Reports(credentials=CREDS, marketplace=Marketplaces.US)
+    progress(f"📋 Requesting Business Report ({days} Days)...", 25)
+    
+    import datetime
+    end_date = datetime.datetime.utcnow()
+    start_date = end_date - datetime.timedelta(days=days)
+    
+    try:
+        resp = api.create_report(
+            reportType="GET_SALES_AND_TRAFFIC_REPORT",
+            marketplaceIds=[Marketplaces.US.marketplace_id],
+            reportOptions={
+                "dateGranularity": "DAY",
+                "asinGranularity": "CHILD"
+            },
+            dataStartTime=start_date.strftime("%Y-%m-%dT00:00:00Z"),
+            dataEndTime=end_date.strftime("%Y-%m-%dT00:00:00Z")
+        )
+    except Exception as e:
+        progress(f"⚠️ Business Report ({days}d) failed: {e}", 30)
+        return pd.DataFrame()
+
+    report_id = resp.payload.get("reportId")
+    if not report_id: return pd.DataFrame()
+
+    progress(f"⏳ Waiting for Amazon Business Report ({days}d) to generate...", 35)
+    
+    max_wait = 300
+    interval = 15
+    elapsed = 0
+    document_id = None
+
+    while elapsed < max_wait:
+        status_resp = api.get_report(report_id)
+        status = status_resp.payload.get("processingStatus")
+        if status == "DONE":
+            document_id = status_resp.payload.get("reportDocumentId")
+            break
+        elif status in ("FATAL", "CANCELLED"):
+            progress(f"⚠️ Business Report failed ({status}).", 40)
+            return pd.DataFrame()
+
+        time.sleep(interval)
+        elapsed += interval
+        
+    if not document_id: return pd.DataFrame()
+
+    progress(f"⬇️ Downloading Business Report ({days}d)...", 45)
+    doc_resp = api.get_report_document(document_id)
+    doc_url = doc_resp.payload["url"]
+
+    raw = requests.get(doc_url, timeout=60).content
+    if raw[:2] == b'\x1f\x8b':
+        content = gzip.decompress(raw).decode("utf-8", errors="replace")
+    else:
+        content = raw.decode("utf-8", errors="replace")
+
+    import json
+    data = json.loads(content)
+    
+    records = []
+    for item in data.get("salesAndTrafficByAsin", []):
+        asin = item.get("childAsin")
+        sales = item.get("salesByAsin", {})
+        units = sales.get("unitsOrdered", 0)
+        revenue = sales.get("orderedProductSales", {}).get("amount", 0.0)
+        records.append({"ASIN": asin, f"Units Sold {days} Days": units, f"{days} Day Sales": revenue})
+        
+    df = pd.DataFrame(records)
+    if not df.empty:
+        df["ASIN"] = df["ASIN"].astype(str).str.upper().str.strip()
+    return df
 
 def fetch_all_inventory(progress_callback=None):
     """
@@ -351,21 +434,35 @@ def run_inventory_sync(asin_sku_list, progress_callback=None):
     else:
         live_df["ASIN"] = pd.Series(dtype=str)
 
-    # Merge Excess Data & Sales Data
+    # Fetch Total Sales from Business Reports
+    biz_7d = fetch_business_report_sales(7, progress_callback)
+    biz_30d = fetch_business_report_sales(30, progress_callback)
+
+    # Merge Excess Data (Just for Excess Units, ignore its shipped sales columns)
     if not excess_df.empty:
+        excess_df = excess_df[['ASIN', 'Excess Units']]
         live_df = live_df.merge(excess_df, on="ASIN", how="left")
         live_df["Excess Units"] = live_df["Excess Units"].fillna(0).astype(int)
-        for sales_col in ["Units Sold 7 Days", "Units Sold 30 Days", "7 Day Sales", "30 Day Sales"]:
-            if sales_col not in live_df.columns:
-                live_df[sales_col] = 0
     else:
         live_df["Excess Units"] = 0
-        for sales_col in ["Units Sold 7 Days", "Units Sold 30 Days", "7 Day Sales", "30 Day Sales"]:
-            live_df[sales_col] = 0
         
     live_df["Excess Flag"] = live_df["Excess Units"].apply(
         lambda x: "⚠️ YES" if x > 0 else "✅ NO"
     )
+    
+    # Merge Business Sales
+    if not biz_7d.empty:
+        live_df = live_df.merge(biz_7d, on="ASIN", how="left")
+    else:
+        live_df["Units Sold 7 Days"] = 0
+        live_df["7 Day Sales"] = 0.0
+
+    if not biz_30d.empty:
+        live_df = live_df.merge(biz_30d, on="ASIN", how="left")
+    else:
+        live_df["Units Sold 30 Days"] = 0
+        live_df["30 Day Sales"] = 0.0
+
 
     progress("🔗 Merging with master list (preserving all 96 ASINs)...", 92)
 

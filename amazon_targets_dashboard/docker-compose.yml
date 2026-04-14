@@ -1,6 +1,6 @@
 services:
   targets-dashboard:
-    build: .
+    image: amazon_targets_dashboard-targets-dashboard
     container_name: amazon_targets_dashboard
     ports:
       - "127.0.0.1:8501:8501"
