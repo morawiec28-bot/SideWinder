@@ -435,31 +435,48 @@ def run_inventory_sync(asin_sku_list, progress_callback=None):
         live_df["ASIN"] = pd.Series(dtype=str)
 
     # Fetch Total Sales from Business Reports
-    biz_7d = fetch_business_report_sales(7, progress_callback)
-    biz_30d = fetch_business_report_sales(30, progress_callback)
+    # biz_7d = fetch_business_report_sales(7, progress_callback)
+    # biz_30d = fetch_business_report_sales(30, progress_callback)
 
-    # Merge Excess Data (Just for Excess Units, ignore its shipped sales columns)
+    # Merge Excess Data (Includes Excess Units AND FBA Units Shipped 7D/30D)
     if not excess_df.empty:
-        excess_df = excess_df[['ASIN', 'Excess Units']]
-        live_df = live_df.merge(excess_df, on="ASIN", how="left")
+        # Check if sales columns exist in excess_df
+        cols_to_keep = ['ASIN', 'Excess Units']
+        for col in ['Units Sold 7 Days', 'Units Sold 30 Days', '7 Day Sales', '30 Day Sales']:
+            if col in excess_df.columns:
+                cols_to_keep.append(col)
+        
+        excess_df_sub = excess_df[cols_to_keep]
+        live_df = live_df.merge(excess_df_sub, on="ASIN", how="left")
         live_df["Excess Units"] = live_df["Excess Units"].fillna(0).astype(int)
+        
+        if 'Units Sold 7 Days' in live_df.columns:
+            live_df["Units Sold 7 Days"] = live_df["Units Sold 7 Days"].fillna(0).astype(int)
+        if 'Units Sold 30 Days' in live_df.columns:
+            live_df["Units Sold 30 Days"] = live_df["Units Sold 30 Days"].fillna(0).astype(int)
     else:
-        live_df["Excess Units"] = 0
+        # Fallback to previous sync's excess data if API was throttled
+        try:
+            old_sync = pd.read_csv("data/last_sync.csv")
+            if "Excess Units" in old_sync.columns:
+                old_excess = old_sync[["ASIN", "Excess Units"]].drop_duplicates("ASIN")
+                live_df = live_df.merge(old_excess, on="ASIN", how="left")
+                live_df["Excess Units"] = live_df["Excess Units"].fillna(0).astype(int)
+            else:
+                live_df["Excess Units"] = 0
+        except Exception:
+            live_df["Excess Units"] = 0
         
     live_df["Excess Flag"] = live_df["Excess Units"].apply(
         lambda x: "⚠️ YES" if x > 0 else "✅ NO"
     )
     
-    # Merge Business Sales
-    if not biz_7d.empty:
-        live_df = live_df.merge(biz_7d, on="ASIN", how="left")
-    else:
+    # Merge Business Sales (Skipped due to throttling; using FBA Excess report instead)
+    if 'Units Sold 7 Days' not in live_df.columns:
         live_df["Units Sold 7 Days"] = 0
         live_df["7 Day Sales"] = 0.0
-
-    if not biz_30d.empty:
-        live_df = live_df.merge(biz_30d, on="ASIN", how="left")
-    else:
+    
+    if 'Units Sold 30 Days' not in live_df.columns:
         live_df["Units Sold 30 Days"] = 0
         live_df["30 Day Sales"] = 0.0
 
