@@ -458,10 +458,18 @@ def run_inventory_sync(asin_sku_list, progress_callback=None):
         # Fallback to previous sync's excess data if API was throttled
         try:
             old_sync = pd.read_csv("data/last_sync.csv")
-            if "Excess Units" in old_sync.columns:
-                old_excess = old_sync[["ASIN", "Excess Units"]].drop_duplicates("ASIN")
+            cols_to_pull = ["ASIN", "Excess Units", "Units Sold 7 Days", "Units Sold 30 Days", "7 Day Sales", "30 Day Sales"]
+            actual_cols = [c for c in cols_to_pull if c in old_sync.columns]
+            
+            if len(actual_cols) > 1:
+                old_excess = old_sync[actual_cols].drop_duplicates("ASIN")
                 live_df = live_df.merge(old_excess, on="ASIN", how="left")
-                live_df["Excess Units"] = live_df["Excess Units"].fillna(0).astype(int)
+                if "Excess Units" in live_df.columns:
+                    live_df["Excess Units"] = live_df["Excess Units"].fillna(0).astype(int)
+                if "Units Sold 7 Days" in live_df.columns:
+                    live_df["Units Sold 7 Days"] = live_df["Units Sold 7 Days"].fillna(0).astype(int)
+                if "Units Sold 30 Days" in live_df.columns:
+                    live_df["Units Sold 30 Days"] = live_df["Units Sold 30 Days"].fillna(0).astype(int)
             else:
                 live_df["Excess Units"] = 0
         except Exception:
